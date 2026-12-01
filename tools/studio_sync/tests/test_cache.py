@@ -27,16 +27,6 @@ class ArtifactCacheTests(unittest.TestCase):
                 cache.get("entity-system-b", ArtifactKind.COMPONENT, "Exemplo", "10", "20")
             )
 
-    def test_valor_generico_por_namespace_e_revisao(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            cache = ArtifactCache(Path(directory))
-            self.assertIsNone(cache.get_value("c", "parametros", "10", "20"))
-            cache.put_value("c", "parametros", "10", "20", [{"nome": "a"}])
-            self.assertEqual([{"nome": "a"}], cache.get_value("c", "parametros", "10", "20"))
-            self.assertIsNone(cache.get_value("c", "outro", "10", "20"))
-            self.assertIsNone(cache.get_value("c", "parametros", "10", "21"))
-            self.assertIsNone(cache.get_value("c", "parametros", "", "20"))
-
 
 if __name__ == "__main__":
     unittest.main()

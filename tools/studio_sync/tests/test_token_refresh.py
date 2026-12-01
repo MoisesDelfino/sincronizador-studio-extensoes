@@ -129,13 +129,6 @@ class TokenRefreshTest(unittest.TestCase):
         with self.assertRaises(SessionExpiredError):
             build(session)._json("https://x/a")
 
-    def test_writes_are_renewed_and_repeated_too(self) -> None:
-        session = Session("novo", NEW_TOKEN)
-        api = build(session)
-        api.discard_draft(ArtifactKind.JOB, "d1")
-        self.assertEqual(api.token_refreshes, 1)
-        self.assertEqual([c[0] for c in session.calls if c[1].endswith("/rascunhos/d1")], ["DELETE", "DELETE"])
-
     def test_post_is_renewed_too(self) -> None:
         session = Session("novo", NEW_TOKEN)
         api = build(session)

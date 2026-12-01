@@ -1,6 +1,6 @@
 # Studio Sync
 
-Ferramenta local para comparar, baixar e publicar scripts, componentes, críticas, fontes dinâmicas e relatórios do Studio Extensões com uma pasta do computador.
+Ferramenta local para comparar e baixar scripts, componentes, críticas, fontes dinâmicas e relatórios do Studio Extensões com uma pasta do computador.
 
 ## Requisitos
 
@@ -91,9 +91,9 @@ O Studio Sync funciona somente enquanto estiver aberto.
 5. Escolha a pasta local e os tipos de artefato. Entidade, sistema, pasta e tipos ficam lembrados para a próxima vez.
 6. Se quiser, use **Filtros** para escolher quais artefatos buscar (veja abaixo).
 7. Analise as diferenças.
-8. Selecione os itens desejados e use **↓ Baixar do Studio** ou **↑ Publicar no Studio**, confirmando em seguida.
+8. Selecione os itens desejados e use **↓ Baixar do Studio**, confirmando em seguida.
 
-A análise é apenas uma prévia. Nenhum arquivo é alterado e nada é publicado antes da confirmação.
+A análise é apenas uma prévia. Nenhum arquivo é alterado e nada é baixado antes da confirmação.
 
 Depois de sincronizar, é possível voltar e selecionar outra entidade, sistema ou pasta.
 
@@ -103,22 +103,10 @@ Depois de sincronizar, é possível voltar e selecionar outra entidade, sistema 
 | --- | --- | --- |
 | **Criar** | O artefato ainda não existe na pasta local. | ↓ Baixar |
 | **Atualizar** | O Studio tem uma versão mais nova que a da pasta. | ↓ Baixar |
-| **Local** | O código ou os parâmetros mudaram só na pasta local, sobre a revisão atual do Studio. | ↑ Publicar |
-| **Conflito** | O código ou os parâmetros mudaram nos dois lados, ou a revisão de origem não está disponível para comparar. | Resolver manualmente |
-| **Inalterado** | Igual nos dois lados. | — |
+| **Conflito** | O código mudou nos dois lados, ou a revisão de origem não está disponível para comparar. | Resolver manualmente |
+| **Inalterado** | Igual nos dois lados, ou alterado só localmente (a alteração local não é sobrescrita). | — |
 
-Para saber quem alterou, a ferramenta compara a pasta e o Studio com a revisão em que a pasta foi sincronizada pela última vez, registrada no `metadados.json` de cada artefato (veja abaixo). Vale para o código e para os parâmetros.
-
-## Publicar no Studio
-
-**↑ Publicar no Studio** envia o código e os parâmetros dos itens **Local** como uma nova versão, pelo mesmo caminho do editor oficial: abre o seu rascunho pessoal, grava o código e publica.
-
-- Antes de publicar, a ferramenta confere de novo o arquivo local e a revisão atual do Studio. Se algum mudou depois da análise, o item é bloqueado e a análise precisa ser refeita.
-- Se você já tem um rascunho com outro conteúdo no Studio para o artefato, a ferramenta pergunta antes de substituí-lo. Um rascunho criado sobre outra revisão bloqueia o envio.
-- Se o Studio recusar a publicação (por exemplo, erro de compilação), o rascunho é descartado, o motivo é exibido e o arquivo local não é alterado.
-- Depois de publicar, a nova versão passa a ser a base da pasta. Em relatórios, se o Studio reformatar o JRXML, o arquivo local recebe a versão publicada.
-- Os parâmetros do `parametros.json` são casados pelo nome e aplicados sobre o rascunho (criar, alterar, apagar e reordenar). Uma lista dinâmica **nova** precisa trazer a configuração em `dinamico` ou ser criada pelo Studio.
-- **Publicações não podem ser desfeitas por esta ferramenta.** **Desfazer última sincronização** só restaura downloads.
+Para saber quem alterou, a ferramenta compara a pasta e o Studio com a revisão em que a pasta foi sincronizada pela última vez, registrada em `.studio-sync/revisoes.json` (veja abaixo). Artefatos que nunca passaram por uma sincronização não têm essa base: se diferirem do Studio, aparecem como **Atualizar**, e o download sobrescreve a versão local. Confira antes, ou use **Desfazer última sincronização**. A base é registrada na primeira sincronização depois da análise.
 
 ## Filtros
 
@@ -136,44 +124,31 @@ O botão **Filtros**, na etapa da pasta, define quais artefatos são buscados e 
 - **Palavras** são procuradas no nome do artefato, sem diferenciar maiúsculas nem acentos.
 - **Atributos** são os do Studio (`chave` e `valor`). Sem `valor`, a regra vale para qualquer valor; `true` e `false` equivalem a Sim e Não.
 - No mesmo campo vale **qualquer um** dos valores (ou); entre campos diferentes, **todos** precisam valer (e). **Ignorar** prevalece sobre **somente**.
-- Artefatos filtrados não são baixados, comparados nem publicados, e as pastas locais deles não são alteradas. O resultado informa quantos foram ignorados.
+- Artefatos filtrados não são baixados nem comparados, e as pastas locais deles não são alteradas. O resultado informa quantos foram ignorados.
+
+## Revisões registradas
+
+A pasta recebe o arquivo `.studio-sync/revisoes.json`, com a revisão do Studio de cada artefato sincronizado (uma linha por artefato, ordenada). Versione-o junto com os arquivos: quem atualizar o repositório recebe o código e a sua base, e a comparação continua correta. O arquivo é gravado e restaurado junto com cada sincronização. Se estiver ilegível, a ferramenta interrompe a operação e pede para corrigi-lo ou removê-lo.
 
 ## Organização dos arquivos
 
-Cada artefato tem a sua pasta `{id}_{Nome}` dentro da pasta do seu tipo:
-
 | Tipo | Pasta de destino |
 | --- | --- |
-| Scripts | `Scripts` |
+| Scripts | Pasta selecionada |
 | Componentes | `Componentes` |
 | Críticas | `Criticas` |
 | Fontes dinâmicas | `FontesDinamicas` |
 | Relatórios JRXML | `Relatorios` |
 
-```text
-Scripts/
-  514747_Arquivo transparência/
-    codigo.groovy      código-fonte (relatorio.jrxml nos relatórios)
-    metadados.json     título, natureza, tags, atributos, revisão e versão da última sincronização...
-    parametros.json    parâmetros (scripts e fontes dinâmicas)
-    historico.json     revisões publicadas
-```
+Se o arquivo já existir em uma subpasta, ele será atualizado no local existente. Arquivos locais que não existem no Studio não são removidos.
 
-- **O vínculo é feito pelo ID**, o número antes do primeiro `_` no nome da pasta. O nome depois do `_` pode estar diferente do título atual no Studio; se o título mudar, a pasta é renomeada na sincronização (aparece na prévia). Uma pasta renomeada à mão sem o prefixo continua vinculada pelo `id` do `metadados.json`.
-- **A estrutura é ajustada automaticamente.** Pastas equivalentes, como `Components` e `Componentes`, são reaproveitadas, e a renomeação ou consolidação aparece na prévia e na confirmação antes de ser aplicada. Se houver arquivos diferentes no mesmo caminho, a sincronização é bloqueada para evitar sobrescrita. Arquivos locais que não existem no Studio não são removidos.
-- **Versione os arquivos `metadados.json` e `parametros.json`.** Quem atualizar o repositório recebe o código e a revisão base, e a comparação continua correta.
-
-### Migração do formato anterior
-
-Versões anteriores gravavam um arquivo `.groovy` ou `.jrxml` solto por artefato. Esses arquivos continuam sendo encontrados pelo nome e são **movidos** para a pasta do ID, com `metadados.json`, `parametros.json` e `historico.json`, na primeira sincronização do item. A migração aparece na prévia e pode ser desfeita. Se o código local foi alterado sobre a revisão atual do Studio (conforme o `.studio-sync/revisoes.json` da versão anterior), ele é preservado e fica pronto para publicar. Se foi alterado dos dois lados, o item vira conflito e nada é migrado.
-
-Para um repositório compartilhado, faça a primeira migração em uma pessoa só e versione o resultado, para que todos passem para o novo formato de uma vez.
+Pastas equivalentes, como `Components` e `Componentes`, são reaproveitadas para evitar duplicidade. A renomeação ou consolidação aparece na prévia e na confirmação antes de ser aplicada. Se houver arquivos diferentes no mesmo caminho, a sincronização é bloqueada para evitar sobrescrita.
 
 ## Desfazer uma sincronização
 
 Use **Desfazer última sincronização** para restaurar os arquivos atualizados, remover os arquivos criados e recuperar os nomes e a organização anterior das pastas movimentadas.
 
-Por segurança, a restauração é bloqueada quando algum arquivo ou pasta envolvido foi editado depois da sincronização.
+Por segurança, a restauração é bloqueada quando algum arquivo ou pasta envolvido foi editado depois da sincronização. O índice `.studio-sync/revisoes.json` também é restaurado.
 
 ## Segurança da API local
 

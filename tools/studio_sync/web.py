@@ -19,7 +19,7 @@ from .backup import BackupStore
 from . import local_guard, preferences
 from .instance import clear_running_instance, register_running_instance, running_instance_url
 from .models import AccessOption, ArtifactKind, ChangeKind, SyncChange
-from .sync import PushResult, Synchronizer
+from .sync import Synchronizer
 
 STATIC = Path(__file__).with_name("static")
 ORCHESTRATOR_SYSTEM_IDS = {"103"}
@@ -197,19 +197,6 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         return json.loads(self.rfile.read(length) or b"{}")
 
-    @staticmethod
-    def _relative_path(path: Path | None) -> str:
-        """Caminho exibido na interface, relativo à pasta escolhida."""
-        if path is None:
-            return ""
-        root = STATE.root
-        if root is None:
-            return str(path)
-        try:
-            return path.resolve().relative_to(root.resolve()).as_posix()
-        except ValueError:
-            return str(path)
-
     def do_GET(self) -> None:
         if self.rejected("GET"):
             return
@@ -230,11 +217,10 @@ class Handler(BaseHTTPRequestHandler):
                     "kind": change.artifact.kind.value if change and change.artifact else kind.value,
                     "title": change.artifact.title if change and change.artifact else title,
                     "path": str(change.path) if change and change.path else "",
-                    "relativePath": self._relative_path(change.path if change else None),
                     "message": change.message if change else "O conteúdo será carregado ao abrir esta página.",
                     "directoryChanges": list(change.directory_changes) if change else [],
                     "actionable": bool(
-                        change and change.status in (ChangeKind.CREATE, ChangeKind.UPDATE, ChangeKind.PUSH)
+                        change and change.status in (ChangeKind.CREATE, ChangeKind.UPDATE)
                     ),
                     "loaded": change is not None,
                 })
@@ -279,8 +265,6 @@ class Handler(BaseHTTPRequestHandler):
                 self.load_page()
             elif self.path == "/api/apply":
                 self.apply_changes()
-            elif self.path == "/api/push":
-                self.push_changes()
             elif self.path == "/api/undo":
                 self.undo_changes()
             elif self.path == "/api/cancel":
@@ -602,10 +586,15 @@ class Handler(BaseHTTPRequestHandler):
         }
         STATE.update("Gravando arquivos com segurança...", True)
         synchronizer = Synchronizer(STATE.api, STATE.root)
+        # Itens já iguais ao Studio ganham a revisão atual como base das próximas comparações.
         count = synchronizer.apply(
             selected,
             cancelled=STATE.cancelled,
             require_directory_preview=True,
+            adopt=[
+                change for change in STATE.changes
+                if change is not None and change.status is ChangeKind.UNCHANGED and change.artifact is not None
+            ],
         )
         STATE.last_backup_id = synchronizer.last_backup_id
         for index in applied_indexes:
@@ -629,73 +618,6 @@ class Handler(BaseHTTPRequestHandler):
             int(item) for item in value
             if (isinstance(item, int) and not isinstance(item, bool)) or (isinstance(item, str) and item.isdigit())
         }
-
-    def push_changes(self) -> None:
-        STATE.begin_operation()
-        if STATE.api is None or STATE.root is None or not STATE.changes:
-            raise ValueError("Execute a análise antes de enviar.")
-        body = self.read_json()
-        if not isinstance(body.get("changes"), list):
-            raise ValueError("Selecione ao menos um item para enviar.")
-        requested = self._indexes(body.get("changes"))
-        overwrite = self._indexes(body.get("overwrite"))
-        selected = [
-            (index, change)
-            for index, change in enumerate(STATE.changes)
-            if index in requested and change is not None and change.status is ChangeKind.PUSH
-        ]
-        if not selected:
-            raise ValueError("Selecione ao menos um item alterado localmente para enviar.")
-        allowed = {
-            change.artifact.script_id
-            for index, change in selected
-            if index in overwrite and change.artifact is not None
-        }
-        STATE.update("Publicando no Studio...", True)
-        results = Synchronizer(STATE.api, STATE.root).push(
-            [change for _index, change in selected], allowed, STATE.cancelled
-        )
-        by_change = {id(result.change): result for result in results}
-        items: list[dict[str, Any]] = []
-        for index, change in selected:
-            result = by_change.get(id(change))
-            if result is None or change.artifact is None:
-                continue
-            if result.outcome == PushResult.PUBLISHED:
-                if result.new_revision and change.path is not None:
-                    # A pasta já foi alinhada à nova versão: o item volta a ficar inalterado.
-                    try:
-                        source = (change.path / change.artifact.kind.source_filename).read_text(encoding="utf-8")
-                    except (OSError, UnicodeError):
-                        source = None
-                else:
-                    source = None
-                if source is not None:
-                    STATE.changes[index] = replace(
-                        change,
-                        status=ChangeKind.UNCHANGED,
-                        message=result.message,
-                        artifact=replace(change.artifact, revision_id=result.new_revision, source_code=source),
-                        local_source=None,
-                    )
-                else:
-                    STATE.changes[index] = None  # será analisado de novo ao abrir a página
-            items.append({
-                "index": index,
-                "title": change.artifact.title,
-                "kind": change.artifact.kind.value,
-                "outcome": result.outcome,
-                "message": result.message,
-            })
-        published = sum(item["outcome"] == PushResult.PUBLISHED for item in items)
-        STATE.update(f"Publicação concluída: {published} de {len(items)} item(ns) publicado(s).", False)
-        self.send_json({
-            "published": published,
-            "blocked": sum(item["outcome"] == PushResult.BLOCKED for item in items),
-            "needsConfirmation": sum(item["outcome"] == PushResult.NEEDS_CONFIRMATION for item in items),
-            "errors": sum(item["outcome"] == PushResult.ERROR for item in items),
-            "items": items,
-        })
 
     def undo_changes(self) -> None:
         STATE.begin_operation()

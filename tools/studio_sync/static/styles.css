@@ -238,7 +238,6 @@ td { padding: 10px 11px; border-bottom: 1px solid #242a38; color: #d9dfeb; verti
 .badge { display: inline-block; padding: 4px 6px; border-radius: 4px; color: #8aafff; background: rgba(57,115,231,.15); font-size: 9px; font-weight: 800; line-height: 1; white-space: nowrap; word-break: keep-all; overflow-wrap: normal; }
 .badge.CRIAR { color: #72dbba; background: rgba(69,197,154,.12); }
 .badge.ATUALIZAR { color: #b59aed; background: rgba(128,87,216,.15); }
-.badge.ENVIAR { color: #f0c36a; background: rgba(240,170,60,.14); }
 .badge.PENDENTE { color: #b9c5d9; background: rgba(146,156,175,.12); }
 .badge.ERRO, .badge.CONFLITO { color: #ff929c; background: rgba(237,102,115,.13); }
 .toast { position: fixed; z-index: 110; right: 22px; bottom: 22px; max-width: min(420px, calc(100vw - 32px)); padding: 12px 15px; color: white; background: #222837; border: 1px solid #3c455a; border-radius: 8px; opacity: 0; transform: translateY(8px); transition: .2s; pointer-events: none; box-shadow: 0 14px 36px rgba(0,0,0,.3); }
@@ -377,7 +376,6 @@ html[data-theme="light"] .badge.CRIAR,
 html[data-theme="light"] .toast-action { color: #116b4e; background: #e5f7f0; }
 html[data-theme="light"] .badge.ATUALIZAR,
 html[data-theme="light"] .toast-action.ATUALIZAR { color: #64409f; background: #f0eafa; }
-html[data-theme="light"] .badge.ENVIAR { color: #8a5a00; background: #fdf1d8; }
 html[data-theme="light"] .badge.PENDENTE { color: #526078; background: #e9eef5; }
 html[data-theme="light"] .badge.ERRO,
 html[data-theme="light"] .badge.CONFLITO { color: #a92534; background: #fdebed; }
@@ -509,15 +507,10 @@ html[data-theme="light"] .entity-option.selected { color: #163a78; background: #
   .filters-actions .button { flex: 1; }
 }
 
-/* Publicação */
-.toast-action.PUBLICADO { color: #72dbba; background: rgba(69,197,154,.12); }
 .toast-action.BLOQUEADO, .toast-action.ERRO { color: #ff929c; background: rgba(237,102,115,.13); }
 .toast-action.CONFIRMAR { color: #f0c36a; background: rgba(240,170,60,.14); }
-html[data-theme="light"] .toast-action.PUBLICADO { color: #116b4e; background: #e5f7f0; }
 html[data-theme="light"] .toast-action.BLOQUEADO,
 html[data-theme="light"] .toast-action.ERRO { color: #a92534; background: #fdebed; }
 html[data-theme="light"] .toast-action.CONFIRMAR { color: #8a5a00; background: #fdf1d8; }
 .toast-items li { grid-template-columns: 84px 1fr; }
 .toast-items li small { white-space: normal; }
-
-.selection-tools [hidden] { display: none; }
