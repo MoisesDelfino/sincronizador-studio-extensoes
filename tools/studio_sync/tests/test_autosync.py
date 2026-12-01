@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import os
 import subprocess
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from tools.studio_sync import autosync
@@ -86,6 +88,13 @@ class PureFunctionTests(unittest.TestCase):
 
 class FlowTests(unittest.TestCase):
     def setUp(self) -> None:
+        identity = {
+            "GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@t",
+            "GIT_COMMITTER_NAME": "T", "GIT_COMMITTER_EMAIL": "t@t",
+        }
+        patcher = unittest.mock.patch.dict(os.environ, identity)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         tmp = Path(self._tmp.name)
