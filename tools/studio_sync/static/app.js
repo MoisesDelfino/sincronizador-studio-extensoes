@@ -838,7 +838,13 @@ function renderAutoProjects() {
       <button class="button secondary" type="button">Salvar token</button>
       <p>Crie em <a href="https://${esc(host)}/-/user_settings/personal_access_tokens?name=Studio+Sync&scopes=api,write_repository" target="_blank" rel="noopener">${esc(host)} → Preferências → Tokens de acesso</a> com os escopos <code>api</code> e <code>write_repository</code>. Ele fica no chaveiro do sistema.</p>
     </div>`).join('');
-  $('#auto-tokens').querySelectorAll('.auto-token').forEach(box => {
+  const savedHosts = [...new Set(autoProjects.filter(project => !project.problem && project.host && project.hasToken).map(project => project.host))];
+  $('#auto-tokens').innerHTML += savedHosts.map(host => `
+    <div class="auto-token saved" data-host="${esc(host)}">
+      <span>Token do GitLab salvo para <strong>${esc(host)}</strong>.</span>
+      <button class="quiet" type="button">Remover token</button>
+    </div>`).join('');
+  $('#auto-tokens').querySelectorAll('.auto-token:not(.saved)').forEach(box => {
     box.querySelector('button').onclick = () => action(async signal => {
       const data = await request('/api/gitlabToken', {
         method: 'POST', signal,
@@ -849,12 +855,6 @@ function renderAutoProjects() {
       toast(`Token salvo para ${data.user}.${data.persisted ? '' : ' (somente nesta sessão: o chaveiro não está disponível)'}`);
     });
   });
-  const savedHosts = [...new Set(autoProjects.filter(project => !project.problem && project.host && project.hasToken).map(project => project.host))];
-  $('#auto-tokens').innerHTML += savedHosts.map(host => `
-    <div class="auto-token saved" data-host="${esc(host)}">
-      <span>Token do GitLab salvo para <strong>${esc(host)}</strong>.</span>
-      <button class="quiet" type="button">Remover token</button>
-    </div>`).join('');
   $('#auto-tokens').querySelectorAll('.auto-token.saved').forEach(box => {
     box.querySelector('button').onclick = () => action(async signal => {
       await request('/api/gitlabTokenRemove', {method: 'POST', signal, body: JSON.stringify({host: box.dataset.host})});
