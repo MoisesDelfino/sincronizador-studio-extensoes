@@ -143,6 +143,18 @@ class FlowTests(unittest.TestCase):
         self.assertTrue((self.project / "scripts" / "Um.groovy").is_file())
         self.assertFalse((self.project / "scripts" / "Dois.groovy").exists())
 
+    def test_legacy_artifact_folders_never_enter_the_commit(self) -> None:
+        legacy = self.project / "scripts" / "Scripts" / "1_Antigo"
+        legacy.mkdir(parents=True)
+        for name in ("codigo.groovy", "metadados.json", "parametros.json", "historico.json"):
+            (legacy / name).write_text("x", encoding="utf-8")
+        result = self.run_flow([RemoteArtifact(ArtifactKind.JOB, "Novo", "2", "5", "codigo")])
+        self.assertEqual(autosync.DONE, result.status, result.message)
+        committed = git(self.project, "show", "--name-only", "--format=", "HEAD")
+        self.assertIn("scripts/Novo.groovy", committed)
+        self.assertNotIn("1_Antigo", committed)
+        self.assertTrue((legacy / "historico.json").is_file())  # o disco não é tocado
+
     def test_no_changes_returns_to_main_and_drops_branch(self) -> None:
         artifacts = [RemoteArtifact(ArtifactKind.JOB, "Antigo", "1", "5", "velho")]
         result = self.run_flow(artifacts)

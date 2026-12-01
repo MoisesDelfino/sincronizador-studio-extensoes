@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -54,6 +55,22 @@ def collect_changes(api: Any, base: Path, kinds: list[ArtifactKind],
     )
 
 
+LEGACY_FOLDER = re.compile(r"^\d+_")
+LEGACY_FILES = ("metadados.json", "parametros.json", "historico.json")
+
+
+def legacy_folders(base: Path) -> tuple[Path, ...]:
+    """Pastas `<id>_<Título>/` do formato anterior (metadados, parâmetros e histórico): nunca vão para o Git."""
+    found: list[Path] = []
+    for folder in base.rglob("*"):
+        if (
+            folder.is_dir() and LEGACY_FOLDER.match(folder.name)
+            and any((folder / name).is_file() for name in LEGACY_FILES)
+        ):
+            found.append(folder)
+    return tuple(found)
+
+
 def relative_path(path: Path, repo: Path) -> str:
     try:
         return str(path.relative_to(repo))
@@ -103,7 +120,7 @@ def run_project(
         note = f" {problems} item(ns) com conflito/erro não foram alterados." if problems else ""
         written = Synchronizer(api, plan.base).apply(selected, cancelled=cancelled) if selected else 0
         progress(f"{system}: gravando no Git...")
-        if not git.commit_all(plan.base, message):
+        if not git.commit_all(plan.base, message, legacy_folders(plan.base)):
             git.abandon(branch, default)
             return ProjectResult(system, NO_CHANGES, "Sem alterações em relação ao Git." + note)
         git.push(branch)

@@ -147,12 +147,19 @@ class Git:
         else:
             self.run("checkout", "-b", branch)
 
-    def commit_all(self, path: Path, message: str) -> bool:
-        """Commita as alterações dentro de `path`; False quando não há nada a commitar."""
-        self.run("add", "-A", "--", str(path))
-        if self._execute(("diff", "--cached", "--quiet", "--", str(path))).returncode == 0:
+    def commit_all(self, path: Path, message: str, exclude: tuple[Path, ...] = ()) -> bool:
+        """Commita as alterações dentro de `path`, exceto `exclude`; False quando não há o que commitar."""
+        top = self.toplevel() or self.directory
+        specs = [str(path)]
+        for item in exclude:
+            try:
+                specs.append(f":(exclude,top){item.resolve().relative_to(top)}")
+            except ValueError:
+                continue
+        self.run("add", "-A", "--", *specs)
+        if self._execute(("diff", "--cached", "--quiet", "--", *specs)).returncode == 0:
             return False
-        self.run("commit", "-m", message, "--", str(path))
+        self.run("commit", "-m", message, "--", *specs)
         return True
 
     def push(self, branch: str) -> None:
