@@ -808,6 +808,7 @@ function openAutoDialog() {
   $('#auto-tokens').innerHTML = '';
   $('#auto-message').textContent = '';
   $('#auto-run').disabled = true;
+  $('#auto-run').hidden = false;
   $('#auto-modal').hidden = false;
   document.body.classList.add('modal-open');
 }
@@ -849,6 +850,7 @@ function renderAutoProjects() {
     });
   });
   const ready = autoProjects.some(project => !project.problem);
+  $('#auto-run').hidden = false;
   $('#auto-run').disabled = !ready || hosts.length > 0;
 }
 
@@ -910,7 +912,7 @@ $('#auto-run').onclick = async () => {
         <strong>${esc(result.system)}</strong> — ${esc(result.message)}
         ${result.mergeRequest ? `<br><a href="${esc(result.mergeRequest)}" target="_blank" rel="noopener">${esc(result.mergeRequest)}</a>` : ''}
       </div>`).join('');
-    $('#auto-run').disabled = true;
+    $('#auto-run').hidden = true;
     $('#auto-message').textContent = `${data.results.filter(result => result.mergeRequest).length} MR(s) aberto(s).`;
   });
 };
