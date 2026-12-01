@@ -139,7 +139,7 @@ function synchronizationToast(result) {
   toastTimer = setTimeout(() => element.classList.remove('show'), 9000);
 }
 
-function confirmAction({eyebrow, title, description, acceptLabel, icon = '✓', count = null, details = null}) {
+function confirmAction({eyebrow, title, description, acceptLabel, icon = '✓', count = null}) {
   return new Promise(resolve => {
     const modal = $('#confirm-modal');
     const accept = $('#confirm-accept');
@@ -152,20 +152,6 @@ function confirmAction({eyebrow, title, description, acceptLabel, icon = '✓', 
     $('#confirm-icon').textContent = icon;
     accept.textContent = acceptLabel;
     summary.hidden = count === null;
-    const detailBox = $('#confirm-details');
-    detailBox.replaceChildren();
-    detailBox.hidden = !details;
-    (details || []).forEach(group => {
-      const heading = document.createElement('strong');
-      heading.textContent = group.title;
-      const list = document.createElement('ul');
-      group.items.forEach(text => {
-        const li = document.createElement('li');
-        li.textContent = text;
-        list.append(li);
-      });
-      detailBox.append(heading, list);
-    });
     if (count !== null) $('#confirm-count').textContent = count;
     modal.hidden = false;
     document.body.classList.add('modal-open');
@@ -910,25 +896,14 @@ $('#auto-run').onclick = async () => {
   const total = preview.reduce((sum, project) => sum + project.files.length, 0);
   if (!preview.length) return;
   if (!total) return toast('Nenhum arquivo para atualizar nos projetos selecionados.');
-  const actionLabel = {CRIAR: 'novo', ATUALIZAR: 'atualizado'};
-  if (!await confirmAction({
-    eyebrow: 'CONFIRMAR',
-    title: 'Sincronizar e abrir MR?',
-    description: `Cada projeto com arquivos abaixo terá a branch ${branch} criada, commit, push e um MR próprio. `
-      + 'A lista é uma prévia sobre a pasta atual; o git pull pode alterá-la.',
-    acceptLabel: 'Sincronizar agora →',
-    icon: '⚡',
-    count: total,
-    details: preview.map(project => ({
-      title: project.error
-        ? `${project.system} — ${project.error}`
-        : `${project.system} (${project.files.length ? `${project.files.length} arquivo(s), 1 MR` : 'sem alterações, sem MR'})${project.problems ? ` · ${project.problems} com conflito/erro` : ''}`,
-      items: project.files.map(file => `${file.path} (${actionLabel[file.action] || file.action})`)
-    }))
-  })) return;
+  const chosen = await reviewFiles(preview, branch);
+  if (!chosen) return;
+  const projectsToRun = projects
+    .filter(project => chosen[project.system]?.length)
+    .map(project => ({...project, files: chosen[project.system]}));
   await action(async signal => {
     const data = await request('/api/autoRun', {
-      method: 'POST', signal, body: autoBody({branch, projects, ...autoKinds()}),
+      method: 'POST', signal, body: autoBody({branch, projects: projectsToRun, ...autoKinds()}),
     });
     $('#auto-projects').innerHTML = data.results.map(result => `
       <div class="auto-result ${esc(result.status)}">
@@ -941,3 +916,101 @@ $('#auto-run').onclick = async () => {
 };
 
 $('#auto-modal').onclick = event => { if (event.target === $('#auto-modal')) closeAutoDialog(); };
+
+// Revisão dos arquivos de cada projeto: devolve {sistema: [caminhos marcados]} ou null se cancelar.
+function reviewFiles(preview, branch) {
+  return new Promise(resolve => {
+    const labels = {CRIAR: 'novo', ATUALIZAR: 'atualizado'};
+    const list = $('#review-list');
+    list.replaceChildren();
+    $('#review-description').textContent = `Cada projeto com arquivos marcados terá a branch ${branch} criada, commit, push e um MR próprio. `
+      + 'A lista é uma prévia sobre a pasta atual; o git pull pode alterá-la.';
+    preview.forEach(project => {
+      const box = document.createElement('div');
+      box.className = 'review-project';
+      const head = document.createElement('label');
+      const master = document.createElement('input');
+      master.type = 'checkbox';
+      master.checked = project.files.length > 0;
+      master.disabled = project.files.length === 0;
+      const title = document.createElement('span');
+      title.textContent = project.system;
+      const note = document.createElement('span');
+      note.className = 'muted';
+      note.textContent = project.error ? project.error
+        : project.files.length ? `${project.files.length} arquivo(s)${project.problems ? ` · ${project.problems} com conflito/erro (não alterados)` : ''}`
+        : 'sem alterações, sem MR';
+      head.append(master, title, note);
+      box.append(head);
+      project.files.forEach(file => {
+        const row = document.createElement('label');
+        row.className = 'review-file';
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.checked = true;
+        input.dataset.system = project.system;
+        input.dataset.path = file.path;
+        const text = document.createElement('span');
+        text.textContent = file.path;
+        const tag = document.createElement('em');
+        tag.textContent = labels[file.action] || file.action;
+        row.append(input, text, tag);
+        box.append(row);
+      });
+      master.onchange = () => {
+        box.querySelectorAll('.review-file:not([hidden]) input').forEach(input => { input.checked = master.checked; });
+        updateCount();
+      };
+      list.append(box);
+    });
+    const inputs = () => [...list.querySelectorAll('.review-file input')];
+    function updateCount() {
+      const checked = inputs().filter(input => input.checked).length;
+      $('#review-count').textContent = `${checked} de ${inputs().length} arquivo(s) marcado(s)`;
+      $('#review-accept').disabled = checked === 0;
+      list.querySelectorAll('.review-project').forEach(box => {
+        const files = [...box.querySelectorAll('.review-file input')];
+        const master = box.querySelector('label input');
+        if (!files.length) return;
+        const on = files.filter(input => input.checked).length;
+        master.checked = on === files.length;
+        master.indeterminate = on > 0 && on < files.length;
+      });
+    }
+    list.onchange = event => { if (event.target.closest('.review-file')) updateCount(); };
+    $('#review-search').value = '';
+    $('#review-search').oninput = () => {
+      const query = $('#review-search').value.trim().toLocaleLowerCase('pt-BR');
+      list.querySelectorAll('.review-file').forEach(row => {
+        row.hidden = Boolean(query) && !row.textContent.toLocaleLowerCase('pt-BR').includes(query);
+      });
+    };
+    const setAll = value => () => {
+      list.querySelectorAll('.review-file:not([hidden]) input').forEach(input => { input.checked = value; });
+      updateCount();
+    };
+    $('#review-all').onclick = setAll(true);
+    $('#review-none').onclick = setAll(false);
+    const modal = $('#review-modal');
+    const finish = result => {
+      modal.hidden = true;
+      document.removeEventListener('keydown', onKey, true);
+      resolve(result);
+    };
+    const onKey = event => {
+      if (event.key === 'Escape') { event.stopPropagation(); finish(null); }
+    };
+    $('#review-accept').onclick = () => {
+      const chosen = {};
+      inputs().filter(input => input.checked).forEach(input => {
+        (chosen[input.dataset.system] ||= []).push(input.dataset.path);
+      });
+      finish(chosen);
+    };
+    $('#review-cancel').onclick = () => finish(null);
+    $('#review-close').onclick = () => finish(null);
+    document.addEventListener('keydown', onKey, true);
+    updateCount();
+    modal.hidden = false;
+  });
+}

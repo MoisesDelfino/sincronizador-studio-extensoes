@@ -106,14 +106,15 @@ class FlowTests(unittest.TestCase):
         self.access = AccessOption("E", "1", "2", "10", "Compras")
         FakeGitLab.created = []
 
-    def run_flow(self, artifacts: list[RemoteArtifact], branch: str = "feature/COM-1234") -> autosync.ProjectResult:
+    def run_flow(self, artifacts: list[RemoteArtifact], branch: str = "feature/COM-1234",
+                 only: set[str] | None = None) -> autosync.ProjectResult:
         plan = plan_project(self.root, "Compras", 0)
         # O remote é um caminho local: usa um host fictício só para o MR.
         from dataclasses import replace
         from tools.studio_sync.gitflow import Remote
         plan = replace(plan, remote=Remote("gitlab.example", "g/compras"))
         return autosync.run_project(
-            FakeApi(artifacts), self.access, plan, branch, [ArtifactKind.JOB], "tok", FakeGitLab,
+            FakeApi(artifacts), self.access, plan, branch, [ArtifactKind.JOB], "tok", FakeGitLab, only=only,
         )
 
     def test_plan_uses_scripts_folder_and_repo(self) -> None:
@@ -131,6 +132,16 @@ class FlowTests(unittest.TestCase):
         self.assertEqual("#:COM-1234: Atualiza artefatos no git", git(self.project, "log", "-1", "--format=%s"))
         self.assertIn("feature/COM-1234", git(self.remote, "branch", "--list"))
         self.assertTrue((self.project / "scripts" / "Novo.groovy").is_file())
+
+    def test_only_selected_files_are_written_and_committed(self) -> None:
+        artifacts = [
+            RemoteArtifact(ArtifactKind.JOB, "Um", "1", "5", "a"),
+            RemoteArtifact(ArtifactKind.JOB, "Dois", "2", "6", "b"),
+        ]
+        result = self.run_flow(artifacts, only={"scripts/Um.groovy"})
+        self.assertEqual(autosync.DONE, result.status, result.message)
+        self.assertTrue((self.project / "scripts" / "Um.groovy").is_file())
+        self.assertFalse((self.project / "scripts" / "Dois.groovy").exists())
 
     def test_no_changes_returns_to_main_and_drops_branch(self) -> None:
         artifacts = [RemoteArtifact(ArtifactKind.JOB, "Antigo", "1", "5", "velho")]

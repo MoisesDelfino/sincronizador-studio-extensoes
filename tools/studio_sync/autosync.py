@@ -54,6 +54,13 @@ def collect_changes(api: Any, base: Path, kinds: list[ArtifactKind],
     )
 
 
+def relative_path(path: Path, repo: Path) -> str:
+    try:
+        return str(path.relative_to(repo))
+    except ValueError:
+        return str(path)
+
+
 def run_project(
     api: Any,
     access: AccessOption,
@@ -64,6 +71,7 @@ def run_project(
     gitlab_factory: Callable[[str, str], GitLab] = GitLab,
     progress: Callable[[str], None] = lambda _message: None,
     cancelled: Callable[[], bool] = lambda: False,
+    only: set[str] | None = None,
 ) -> ProjectResult:
     system = plan.system
     if not plan.ready or plan.base is None or plan.repo is None or plan.remote is None:
@@ -86,7 +94,11 @@ def run_project(
         progress(f"{system}: consultando o Studio...")
         api.select_access(access)
         changes = collect_changes(api, plan.base, kinds, lambda text: progress(f"{system}: {text}"), cancelled)
-        selected = [c for c in changes if c.status in (ChangeKind.CREATE, ChangeKind.UPDATE)]
+        selected = [
+            c for c in changes
+            if c.status in (ChangeKind.CREATE, ChangeKind.UPDATE) and c.path is not None
+            and (only is None or relative_path(c.path, plan.repo) in only)
+        ]
         problems = sum(c.status in (ChangeKind.CONFLICT, ChangeKind.ERROR) for c in changes)
         note = f" {problems} item(ns) com conflito/erro não foram alterados." if problems else ""
         written = Synchronizer(api, plan.base).apply(selected, cancelled=cancelled) if selected else 0

@@ -570,11 +570,7 @@ class Handler(BaseHTTPRequestHandler):
                 repo = plan.repo or plan.base
                 for change in changes:
                     if change.status in (ChangeKind.CREATE, ChangeKind.UPDATE) and change.path is not None:
-                        try:
-                            shown = str(change.path.relative_to(repo))
-                        except ValueError:
-                            shown = str(change.path)
-                        row["files"].append({"path": shown, "action": change.status.value})
+                        row["files"].append({"path": autosync.relative_path(change.path, repo), "action": change.status.value})
                     elif change.status in (ChangeKind.CONFLICT, ChangeKind.ERROR):
                         row["problems"] += 1
             projects.append(row)
@@ -610,11 +606,13 @@ class Handler(BaseHTTPRequestHandler):
                 continue
             access = STATE.accesses[access_index]
             plan = plan_project(root, access.system_name, access_index, saved)
+            files = item.get("files") if isinstance(item, dict) else None
+            only = {str(path) for path in files} if isinstance(files, list) else None
             token = STATE.tokens.get(plan.remote.host) if plan.remote else ""
             STATE.update(f"{access.system_name}: iniciando...", True)
             results.append(autosync.run_project(
                 STATE.api, access, plan, branch, kinds, token,
-                progress=lambda text: STATE.update(text, True), cancelled=STATE.cancelled,
+                progress=lambda text: STATE.update(text, True), cancelled=STATE.cancelled, only=only,
             ))
         done = sum(result.status == autosync.DONE for result in results)
         STATE.update(f"Concluído: {done} MR(s) aberto(s) em {len(results)} projeto(s).", False)

@@ -197,6 +197,30 @@
     </section>
   </div>
 
+  <div class="modal-backdrop" id="review-modal" hidden>
+    <section class="folder-dialog review-dialog" role="dialog" aria-modal="true" aria-labelledby="review-title">
+      <div class="folder-dialog-head">
+        <div><span class="eyebrow">REVISAR ANTES DE SINCRONIZAR</span><h2 id="review-title">Arquivos que serão atualizados</h2></div>
+        <button class="quiet" id="review-close" aria-label="Fechar">Fechar</button>
+      </div>
+      <p class="filters-description" id="review-description"></p>
+      <div class="review-tools">
+        <input id="review-search" type="search" placeholder="Filtrar arquivos">
+        <button class="quiet" id="review-all" type="button">Marcar todos</button>
+        <button class="quiet" id="review-none" type="button">Desmarcar todos</button>
+        <span class="selection-count" id="review-count"></span>
+      </div>
+      <div class="review-list" id="review-list"></div>
+      <div class="folder-dialog-actions">
+        <span></span>
+        <div class="filters-actions">
+          <button class="button secondary" id="review-cancel" type="button">Cancelar</button>
+          <button class="button primary" id="review-accept" type="button">Sincronizar agora →</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
   <div class="modal-backdrop" id="confirm-modal" hidden>
     <section class="confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-description">
       <div class="confirm-icon" id="confirm-icon" aria-hidden="true">✓</div>
@@ -204,7 +228,6 @@
         <span class="eyebrow" id="confirm-eyebrow">CONFIRMAR SINCRONIZAÇÃO</span>
         <h2 id="confirm-title">Sincronizar arquivos selecionados?</h2>
         <p id="confirm-description">Os arquivos locais serão criados ou atualizados com o conteúdo do Studio Extensões.</p>
-        <div class="confirm-details" id="confirm-details" hidden></div>
         <div class="confirm-summary" id="confirm-summary"><strong id="confirm-count">0</strong><span>arquivo(s) selecionado(s)</span></div>
       </div>
       <div class="confirm-actions">
