@@ -3,9 +3,9 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
-from tools.studio_sync import revisions
 from tools.studio_sync.api import PublishError, SessionExpiredError
 from tools.studio_sync.backup import BackupStore
 from tools.studio_sync.models import ArtifactKind, ChangeKind, RemoteArtifact, SyncChange
@@ -24,6 +24,17 @@ class FakeStudio:
         self.publish_error: Exception | None = None
         self.echo: str | None = None  # força o código "confirmado" pelo Studio
         self.report_download = ""
+        self.with_details = False
+
+    def fetch_artifact_details(self, artifact):
+        if not self.with_details:
+            return artifact
+        return replace(
+            artifact,
+            metadata={"id": artifact.script_id, "revisao": artifact.revision_id, "titulo": artifact.title},
+            parameters=[{"nome": "p"}],
+            history=[{"revisao": artifact.revision_id}],
+        )
 
     def current_revision(self, kind, script_id):
         return self.revision
@@ -62,29 +73,49 @@ class PushTest(unittest.TestCase):
         self.sync = Synchronizer(self.studio, self.root, BackupStore(Path(self.temporary.name) / "b"))  # type: ignore[arg-type]
         self.sync.revision_poll_delay = 0
 
+    def folder(self, kind=ArtifactKind.JOB) -> Path:
+        return self.root / kind.directory / "1_Script"
+
     def change(self, kind=ArtifactKind.JOB, local="editado", remote="original") -> SyncChange:
-        path = self.root / ("Script.groovy" if kind is not ArtifactKind.REPORT else "Relatorio.jrxml")
-        path.write_text(local, encoding="utf-8")
-        index = revisions.index_path(self.root)
-        index.parent.mkdir(exist_ok=True)
-        index.write_bytes(revisions.render({revisions.key(kind, "1"): "5"}))
+        folder = self.folder(kind)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / kind.source_filename).write_text(local, encoding="utf-8")
+        (folder / "metadados.json").write_text(json.dumps({"id": "1", "revisao": "5"}), encoding="utf-8")
         artifact = RemoteArtifact(kind, "Script", "1", "5", remote)
-        return SyncChange(ChangeKind.PUSH, artifact, path, local_source=local)
+        return SyncChange(ChangeKind.PUSH, artifact, folder, local_source=local)
 
     def push(self, change, overwrite=()):
         return self.sync.push([change], overwrite)[0]
 
+    def metadata(self, kind=ArtifactKind.JOB) -> dict:
+        return json.loads((self.folder(kind) / "metadados.json").read_text(encoding="utf-8"))
+
     def base(self, kind=ArtifactKind.JOB) -> str:
-        data = json.loads(revisions.index_path(self.root).read_text(encoding="utf-8"))
-        return data["artefatos"][revisions.key(kind, "1")]
+        return self.metadata(kind)["revisao"]
+
+    def code(self, kind=ArtifactKind.JOB) -> str:
+        return (self.folder(kind) / kind.source_filename).read_text(encoding="utf-8")
 
     def test_publishes_and_moves_the_base_to_the_new_revision(self) -> None:
+        self.studio.with_details = True
         result = self.push(self.change())
         self.assertEqual(result.outcome, PushResult.PUBLISHED)
         self.assertIn("versão 3.0", result.message)
         self.assertEqual(self.studio.saved, ["editado"])
         self.assertEqual(self.studio.published, ["d1"])
         self.assertEqual(self.base(), "6")
+        self.assertEqual(result.new_revision, "6")
+        self.assertEqual(self.code(), "editado")
+        folder = self.folder()
+        self.assertEqual(json.loads((folder / "parametros.json").read_text(encoding="utf-8")), [{"nome": "p"}])
+        self.assertEqual(json.loads((folder / "historico.json").read_text(encoding="utf-8")), [{"revisao": "6"}])
+
+    def test_publishes_without_details_api_keeps_folder_metadata(self) -> None:
+        result = self.push(self.change())
+        self.assertEqual(result.outcome, PushResult.PUBLISHED)
+        self.assertEqual(self.code(), "editado")
+        self.assertEqual(self.base(), "5")
+        self.assertFalse((self.folder() / "parametros.json").exists())
 
     def test_ignores_items_that_are_not_push(self) -> None:
         change = self.change()
@@ -93,7 +124,7 @@ class PushTest(unittest.TestCase):
 
     def test_blocks_when_local_file_changed_after_analysis(self) -> None:
         change = self.change()
-        change.path.write_text("mexeu de novo", encoding="utf-8")
+        (change.path / "codigo.groovy").write_text("mexeu de novo", encoding="utf-8")
         result = self.push(change)
         self.assertEqual(result.outcome, PushResult.BLOCKED)
         self.assertEqual(self.studio.published, [])
@@ -140,7 +171,7 @@ class PushTest(unittest.TestCase):
         self.assertEqual(result.outcome, PushResult.ERROR)
         self.assertIn("erro de compilação", result.message)
         self.assertEqual(self.studio.discarded, ["d1"])
-        self.assertEqual(change.path.read_text(encoding="utf-8"), "editado")
+        self.assertEqual(self.code(), "editado")
         self.assertEqual(self.base(), "5")
 
     def test_unconfirmed_content_discards_the_draft(self) -> None:
@@ -158,12 +189,14 @@ class PushTest(unittest.TestCase):
         self.assertEqual(self.base(), "5")
 
     def test_report_takes_the_jrxml_reformatted_by_the_studio(self) -> None:
+        self.studio.with_details = True
         self.studio.report_download = "<?xml version='1.0'?>\n<reformatado/>"
         change = self.change(ArtifactKind.REPORT, local="<?xml?><r/>", remote="<?xml?><orig/>")
         result = self.push(change)
         self.assertEqual(result.outcome, PushResult.PUBLISHED)
         self.assertIn("ajustou o JRXML", result.message)
-        self.assertEqual(change.path.read_text(encoding="utf-8"), self.studio.report_download)
+        self.assertEqual(self.code(ArtifactKind.REPORT), self.studio.report_download)
+        self.assertTrue((change.path / "relatorio.jrxml").is_file())
         self.assertEqual(self.base(ArtifactKind.REPORT), "6")
 
     def test_session_expiry_propagates(self) -> None:

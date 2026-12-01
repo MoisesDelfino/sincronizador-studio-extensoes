@@ -588,15 +588,10 @@ class Handler(BaseHTTPRequestHandler):
         }
         STATE.update("Gravando arquivos com segurança...", True)
         synchronizer = Synchronizer(STATE.api, STATE.root)
-        # Itens já iguais ao Studio ganham a revisão atual como base das próximas comparações.
         count = synchronizer.apply(
             selected,
             cancelled=STATE.cancelled,
             require_directory_preview=True,
-            adopt=[
-                change for change in STATE.changes
-                if change is not None and change.status is ChangeKind.UNCHANGED and change.artifact is not None
-            ],
         )
         STATE.last_backup_id = synchronizer.last_backup_id
         for index in applied_indexes:
@@ -656,7 +651,7 @@ class Handler(BaseHTTPRequestHandler):
                 if result.new_revision and change.path is not None:
                     # A pasta já foi alinhada à nova versão: o item volta a ficar inalterado.
                     try:
-                        source = change.path.read_text(encoding="utf-8")
+                        source = (change.path / change.artifact.kind.source_filename).read_text(encoding="utf-8")
                     except (OSError, UnicodeError):
                         source = None
                 else:
