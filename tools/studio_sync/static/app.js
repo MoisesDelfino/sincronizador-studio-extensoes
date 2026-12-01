@@ -2,6 +2,8 @@ const $ = selector => document.querySelector(selector);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
 }[char]));
+// A situação ENVIAR (alterado só na pasta local) aparece como LOCAL na lista.
+const statusLabel = status => status === 'ENVIAR' ? 'LOCAL' : status;
 const kindLabel = kind => kind === 'JOB' ? 'SCRIPT' : kind;
 
 function setTheme(theme) {
@@ -235,6 +237,13 @@ function updateGuidance() {
   updateWizard();
 }
 
+// Itens marcados para baixar do Studio e para publicar nele (alterados só na pasta local).
+const selectedIndexes = push => changes
+  .filter(change => selectedChanges.has(change.index) && (change.status === 'ENVIAR') === push)
+  .map(change => change.index);
+const pullIndexes = () => selectedIndexes(false);
+const pushIndexes = () => selectedIndexes(true);
+
 function updateSelection() {
   const validIndexes = new Set(changes.filter(change => change.actionable).map(change => change.index));
   selectedChanges = new Set([...selectedChanges].filter(index => validIndexes.has(index)));
@@ -247,8 +256,13 @@ function updateSelection() {
   const allLoaded = changes.length > 0 && changes.every(change => change.loaded);
   const allSelected = allLoaded && allActionable.length > 0 && allActionable.every(change => selectedChanges.has(change.index));
   $('#select-all').textContent = allSelected ? 'Limpar seleção' : `Selecionar todos (${changes.length})`;
-  $('#selection-count').textContent = `${selectedChanges.size} selecionado(s)`;
-  $('#sync').disabled = busy || selectedChanges.size === 0;
+  const pullCount = pullIndexes().length;
+  const pushCount = pushIndexes().length;
+  $('#selection-count').textContent = pullCount && pushCount
+    ? `${pullCount} para baixar · ${pushCount} para publicar`
+    : `${selectedChanges.size} selecionado(s)`;
+  $('#sync').disabled = busy || pullCount === 0;
+  $('#push').disabled = busy || pushCount === 0;
   updateGuidance();
 }
 
@@ -273,7 +287,7 @@ function renderChanges() {
       : '<span class="not-actionable" title="Este item precisa ser revisado">—</span>';
     return `<tr class="${problem ? 'problem-row' : ''}">
       <td class="select-column">${checkbox}</td>
-      <td class="status-cell"><span class="badge ${esc(change.status)}">${esc(change.status)}</span></td>
+      <td class="status-cell"><span class="badge ${esc(change.status)}">${esc(statusLabel(change.status))}</span></td>
       <td class="type-cell" title="${esc(displayedKind)}">${esc(displayedKind)}</td>
       <td class="file-name" title="${esc(change.title)}">
         <span class="file-title">${esc(change.title)}</span>
@@ -335,6 +349,7 @@ async function refresh() {
   $('#login').textContent = state.authenticated ? 'Trocar conta ↗' : 'Entrar no Studio Extensões ↗';
   $('#create').textContent = state.counts.CRIAR;
   $('#update').textContent = state.counts.ATUALIZAR;
+  $('#push').textContent = state.counts.ENVIAR || 0;
   $('#unchanged').textContent = state.counts.INALTERADO;
   $('#pending').textContent = state.counts.PENDENTE || 0;
   $('#problems').textContent = state.counts.CONFLITO + state.counts.ERRO;
@@ -429,12 +444,179 @@ $('#folder-select').onclick = () => {
   $('#folder-modal').hidden = true;
   document.body.classList.remove('modal-open');
   if (changed) invalidateAnalysis();
+  savePrefs({folder: $('#folder').value});
+  loadFilterCount();
   updateWizard();
+};
+
+// ---- Filtros (.studio-sync.json) ----
+const FILTER_FIELDS = ['ignorarPalavras', 'ignorarAtributos', 'somentePalavras', 'somenteAtributos'];
+const ATTRIBUTE_FILTERS = new Set(['ignorarAtributos', 'somenteAtributos']);
+const filterValues = Object.fromEntries(FILTER_FIELDS.map(field => [field, []]));
+
+function showFilterCount(active) {
+  $('#filters-count').hidden = !active;
+  $('#filters-count').textContent = active;
+  $('#filters-open').title = active
+    ? `${active} regra(s) de filtro ativa(s) nesta pasta`
+    : 'Escolha quais artefatos buscar e sincronizar';
+}
+
+async function fetchFilters() {
+  return request('/api/filters', {method: 'POST', body: JSON.stringify({folder: $('#folder').value})});
+}
+
+async function loadFilterCount() {
+  if (!$('#folder').value.trim()) return showFilterCount(0);
+  try { showFilterCount((await fetchFilters()).active); } catch (_) { showFilterCount(0); }
+}
+
+const attributeText = rule => rule.valor == null ? rule.chave : `${rule.chave}=${rule.valor}`;
+
+function parseAttribute(text) {
+  const separator = text.indexOf('=');
+  return separator < 0 ? {chave: text.trim()} : {chave: text.slice(0, separator).trim(), valor: text.slice(separator + 1).trim()};
+}
+
+const chipBox = field => $(`.chip-input[data-field="${field}"]`);
+
+function renderFilterField(field) {
+  const box = chipBox(field);
+  const input = box.querySelector('input');
+  box.querySelectorAll('.chip, .chip-or').forEach(node => node.remove());
+  filterValues[field].forEach((value, index) => {
+    if (index) {
+      const separator = document.createElement('span');
+      separator.className = 'chip-or';
+      separator.textContent = 'ou';
+      input.before(separator);
+    }
+    const chip = document.createElement('span');
+    chip.className = 'chip';
+    chip.innerHTML = `<span title="${esc(value)}">${esc(value)}</span><button type="button" aria-label="Remover ${esc(value)}">×</button>`;
+    chip.querySelector('button').onclick = event => {
+      event.stopPropagation();
+      filterValues[field].splice(index, 1);
+      renderFilterField(field);
+      input.focus();
+    };
+    input.before(chip);
+  });
+  input.placeholder = filterValues[field].length ? 'adicionar outro...' : box.dataset.placeholder;
+  updateFiltersSummary();
+}
+
+// Crava o texto digitado como um novo valor do campo (Enter ou ao sair dele).
+function commitFilterInput(field) {
+  const input = chipBox(field).querySelector('input');
+  const text = input.value.trim();
+  if (!text) return true;
+  const value = ATTRIBUTE_FILTERS.has(field) ? parseAttribute(text) : text;
+  if (ATTRIBUTE_FILTERS.has(field) && !value.chave) {
+    $('#filters-message').textContent = 'Informe a chave do atributo, ex.: centralExtensoesPadrao=Sim';
+    return false;
+  }
+  const label = ATTRIBUTE_FILTERS.has(field) ? attributeText(value) : value;
+  if (!filterValues[field].some(item => item.toLocaleLowerCase('pt-BR') === label.toLocaleLowerCase('pt-BR'))) {
+    filterValues[field].push(label);
+  }
+  input.value = '';
+  $('#filters-message').textContent = '';
+  renderFilterField(field);
+  return true;
+}
+
+function updateFiltersSummary() {
+  const quoted = values => values.map(value => `<q>${esc(value)}</q>`).join(' ou ');
+  const sentence = (verb, words, attributes) => {
+    const parts = [];
+    if (words.length) parts.push(`cujo nome contém ${quoted(words)}`);
+    if (attributes.length) parts.push(`que tenham o atributo ${quoted(attributes)}`);
+    return parts.length ? `${verb} artefatos ${parts.join(' <b>e</b> ')}.` : '';
+  };
+  const text = [
+    sentence('Ignora', filterValues.ignorarPalavras, filterValues.ignorarAtributos),
+    sentence('Busca somente', filterValues.somentePalavras, filterValues.somenteAtributos)
+  ].filter(Boolean).join(' ');
+  $('#filters-summary').innerHTML = text || 'Sem filtros: todos os artefatos dos tipos marcados são buscados.';
+}
+
+function fillFilters(filters) {
+  FILTER_FIELDS.forEach(field => {
+    const items = filters[field] || [];
+    filterValues[field] = ATTRIBUTE_FILTERS.has(field) ? items.map(attributeText) : [...items];
+    chipBox(field).querySelector('input').value = '';
+    renderFilterField(field);
+  });
+}
+
+function collectFilters() {
+  if (!FILTER_FIELDS.every(commitFilterInput)) return null;
+  return Object.fromEntries(FILTER_FIELDS.map(field => [
+    field, ATTRIBUTE_FILTERS.has(field) ? filterValues[field].map(parseAttribute) : [...filterValues[field]]
+  ]));
+}
+
+FILTER_FIELDS.forEach(field => {
+  const box = chipBox(field);
+  const input = box.querySelector('input');
+  box.onclick = () => input.focus();
+  input.onblur = () => commitFilterInput(field);
+  input.onkeydown = event => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      commitFilterInput(field);
+    } else if (event.key === 'Backspace' && !input.value && filterValues[field].length) {
+      filterValues[field].pop();
+      renderFilterField(field);
+    }
+  };
+});
+
+function closeFiltersDialog() {
+  $('#filters-modal').hidden = true;
+  document.body.classList.remove('modal-open');
+  $('#filters-open').focus();
+}
+
+$('#filters-open').onclick = async () => {
+  const folder = $('#folder').value.trim();
+  if (!folder) return toast('Escolha a pasta local antes de configurar os filtros.');
+  try { fillFilters((await fetchFilters()).filters); } catch (error) { return toast(error.message); }
+  $('#filters-file').textContent = `${folder.replace(/[\\/]+$/, '')}/.studio-sync.json`;
+  $('#filters-message').textContent = '';
+  $('#filters-modal').hidden = false;
+  document.body.classList.add('modal-open');
+  $('#filter-ignore-words').focus();
+};
+$('#filters-cancel').onclick = closeFiltersDialog;
+$('#filters-close').onclick = closeFiltersDialog;
+$('#filters-modal').onclick = event => {
+  if (event.target === $('#filters-modal')) closeFiltersDialog();
+};
+$('#filters-save').onclick = async () => {
+  const filters = collectFilters();
+  if (!filters) return;
+  try {
+    const data = await request('/api/saveFilters', {
+      method: 'POST', body: JSON.stringify({folder: $('#folder').value, filters})
+    });
+    showFilterCount(data.active);
+    closeFiltersDialog();
+    invalidateAnalysis();
+    updateWizard();
+    toast(data.active
+      ? 'Filtros salvos. Clique em Analisar diferenças para aplicá-los.'
+      : 'Filtros removidos. Clique em Analisar diferenças para buscar todos os artefatos.');
+  } catch (error) { $('#filters-message').textContent = error.message; }
 };
 
 document.addEventListener('keydown', event => {
   if (event.key !== 'Escape') return;
-  if (!$('#folder-modal').hidden) {
+  if (!$('#filters-modal').hidden) {
+    event.preventDefault();
+    closeFiltersDialog();
+  } else if (!$('#folder-modal').hidden) {
     event.preventDefault();
     closeFolderDialog();
   } else if (!$('#loading').hidden && actionController) {
@@ -456,6 +638,8 @@ $('#entity').addEventListener('change', () => {
   updateWizard();
 });
 $('#access').addEventListener('change', () => {
+  const system = $('#access').selectedOptions[0]?.textContent;
+  if (!$('#access').disabled && $('#entity').value && system) savePrefs({entity: $('#entity').value, system});
   invalidateAnalysis();
   updateWizard();
 });
@@ -535,21 +719,92 @@ $('#analyze').onclick = () => action(async signal => {
 });
 
 $('#sync').onclick = async () => {
-  if (!selectedChanges.size) return toast('Selecione ao menos um script.');
+  const indexes = pullIndexes();
+  if (!indexes.length) return toast('Selecione ao menos um script.');
   const directoryChanges = [...new Set(
     changes
-      .filter(change => selectedChanges.has(change.index))
+      .filter(change => indexes.includes(change.index))
       .flatMap(change => change.directoryChanges || [])
   )];
-  if (!await confirmSynchronization(selectedChanges.size, directoryChanges)) return;
+  if (!await confirmSynchronization(indexes.length, directoryChanges)) return;
   await action(async signal => {
     const data = await request('/api/apply', {
-      method: 'POST', signal, body: JSON.stringify({changes: [...selectedChanges]})
+      method: 'POST', signal, body: JSON.stringify({changes: indexes})
     });
     synchronizationToast(data);
     selectedChanges.clear();
     await loadChanges();
   });
+};
+
+const PUBLISH_LABELS = {PUBLICADO: 'PUBLICADO', BLOQUEADO: 'BLOQUEADO', CONFIRMAR: 'CONFIRMAR', ERRO: 'ERRO'};
+
+function publicationToast(items) {
+  const element = $('#toast');
+  const count = outcome => items.filter(item => item.outcome === outcome).length;
+  const published = count('PUBLICADO');
+  const problems = items.length - published;
+  const visible = items.slice(0, 5);
+  const remaining = Math.max(0, items.length - visible.length);
+  clearTimeout(toastTimer);
+  element.className = 'toast sync-toast';
+  element.innerHTML = `
+    <div class="toast-head">
+      <span class="toast-success" aria-hidden="true">${problems ? '!' : '✓'}</span>
+      <div><strong>${problems ? 'Publicação com pendências' : 'Publicação concluída'}</strong><small>${published} de ${items.length} item(ns) publicado(s)</small></div>
+      <button type="button" class="toast-close" aria-label="Fechar notificação">×</button>
+    </div>
+    <ul class="toast-items">${visible.map(item => `
+      <li title="${esc(item.message)}">
+        <span class="toast-action ${esc(item.outcome)}">${esc(PUBLISH_LABELS[item.outcome] || item.outcome)}</span>
+        <div><strong>${esc(item.title)}</strong><small>${esc(item.message)}</small></div>
+      </li>`).join('')}
+    </ul>
+    ${remaining ? `<p class="toast-more">e mais ${remaining} item(ns).</p>` : ''}`;
+  element.querySelector('.toast-close').onclick = () => element.classList.remove('show');
+  element.classList.add('show');
+  toastTimer = setTimeout(() => element.classList.remove('show'), problems ? 20000 : 9000);
+}
+
+$('#push').onclick = async () => {
+  const indexes = pushIndexes();
+  if (!indexes.length) return toast('Selecione ao menos um item alterado localmente.');
+  if (!await confirmAction({
+    eyebrow: 'CONFIRMAR PUBLICAÇÃO',
+    title: 'Publicar no Studio?',
+    description: 'O código local de cada item será publicado como uma nova versão no Studio Extensões. '
+      + 'Os parâmetros não são enviados. Esta ferramenta não desfaz publicações.',
+    acceptLabel: 'Publicar agora →',
+    icon: '↑',
+    count: indexes.length
+  })) return;
+  const send = (list, overwrite = []) => action(async signal => {
+    const data = await request('/api/push', {
+      method: 'POST', signal, body: JSON.stringify({changes: list, overwrite})
+    });
+    results.push(...data.items);
+    await loadChanges();
+  });
+  const results = [];
+  await send(indexes);
+  // Itens com rascunho pessoal diferente no Studio só seguem se a pessoa confirmar a substituição.
+  const needing = results.filter(item => item.outcome === 'CONFIRMAR');
+  if (needing.length && await confirmAction({
+    eyebrow: 'RASCUNHO EXISTENTE',
+    title: 'Substituir o seu rascunho no Studio?',
+    description: `Você já tem um rascunho com outro conteúdo no Studio para: ${needing.map(item => item.title).join(', ')}. `
+      + 'Publicar vai substituí-lo pelo código local.',
+    acceptLabel: 'Substituir e publicar',
+    icon: '!',
+    count: needing.length
+  })) {
+    const indexesToOverwrite = needing.map(item => item.index);
+    results.splice(0, results.length, ...results.filter(item => item.outcome !== 'CONFIRMAR'));
+    await send(indexesToOverwrite, indexesToOverwrite);
+  }
+  selectedChanges.clear();
+  updateSelection();
+  publicationToast(results);
 };
 
 $('#undo').onclick = async () => {
@@ -577,6 +832,34 @@ $('#theme-toggle').onclick = () => {
   setTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light');
 };
 
+// Escolhas lembradas entre as sessões (entidade, sistema, pasta e tipos), gravadas no servidor
+// porque a porta da interface muda a cada execução e o localStorage é por origem.
+const KIND_INPUTS = ['job', 'component', 'critique', 'dynamic-source', 'report'];
+const selectedKinds = () => KIND_INPUTS.filter(id => $(`#${id}`).checked);
+
+function savePrefs(patch) {
+  request('/api/preferences', {method: 'POST', body: JSON.stringify(patch)}).catch(() => {});
+}
+
+async function restorePrefs() {
+  try {
+    const prefs = await request('/api/preferences');
+    if (prefs.folder) {
+      $('#folder').value = prefs.folder;
+      $('#folder').title = prefs.folder;
+    }
+    if (Array.isArray(prefs.kinds)) KIND_INPUTS.forEach(id => { $(`#${id}`).checked = prefs.kinds.includes(id); });
+  } catch (_) {}
+  KIND_INPUTS.forEach(id => $(`#${id}`).addEventListener('change', () => {
+    savePrefs({kinds: selectedKinds()});
+    invalidateAnalysis();
+    updateWizard();
+  }));
+  loadFilterCount();
+  updateWizard();
+}
+
 setTheme(document.documentElement.dataset.theme);
+restorePrefs();
 refresh();
 setInterval(() => { if (busy) refresh(); }, 900);

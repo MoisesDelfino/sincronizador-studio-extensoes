@@ -9,12 +9,13 @@ import shutil
 import sys
 from pathlib import Path
 from collections.abc import Callable
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from .models import SessionCredentials
 
 
 SCRIPTS_URL = "https://scripts.plataforma.betha.cloud/"
+OAUTH_HOST = "plataforma-oauth.betha.cloud"
 
 
 class AuthenticationError(RuntimeError):
@@ -46,6 +47,18 @@ def selected_context_from_url(url: str) -> tuple[str, str]:
         if database and entity:
             return database.group(1), entity.group(1)
     return "", ""
+
+
+def oauth_client_from_url(url: str) -> tuple[str, str]:
+    """Retorna client_id e redirect_uri da autorização OAuth feita pelo Studio."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "", ""
+    if parts.hostname != OAUTH_HOST or not parts.path.endswith("/oauth2/authorize"):
+        return "", ""
+    query = parse_qs(parts.query)
+    return (query.get("client_id") or [""])[0], (query.get("redirect_uri") or [""])[0]
 
 
 def authenticate_interactively(
@@ -101,6 +114,10 @@ def authenticate_interactively(
         user_access = headers.get("user-access", "")
         with lock:
             capture_selected_context(url)
+            client_id, redirect_uri = oauth_client_from_url(url)
+            if client_id:
+                captured["client_id"] = client_id
+                captured["redirect_uri"] = redirect_uri
             if authorization.lower().startswith("bearer "):
                 captured["access_token"] = authorization[7:].strip()
             if user_access:
@@ -134,6 +151,8 @@ def authenticate_interactively(
                     user_access = captured.get("user_access", "")
                     selected_entity_id = captured.get("selected_entity_id", "")
                     selected_database_id = captured.get("selected_database_id", "")
+                    client_id = captured.get("client_id", "")
+                    redirect_uri = captured.get("redirect_uri", "")
                 if token and user_access and selected_entity_id:
                     report("Sessão autenticada.")
                     return SessionCredentials(
@@ -141,6 +160,8 @@ def authenticate_interactively(
                         user_access,
                         selected_entity_id=selected_entity_id,
                         selected_database_id=selected_database_id,
+                        client_id=client_id,
+                        redirect_uri=redirect_uri,
                     )
                 if token and user_access:
                     report("Selecione a entidade que deseja utilizar na janela da Betha.")

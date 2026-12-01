@@ -8,6 +8,7 @@
   const refreshAccesses = document.querySelector('#refresh-accesses');
   let signature = '';
   let loadedEntity = '';
+  let preferredSystem = '';
 
   function closeEntityMenu() {
     entityMenu.hidden = true;
@@ -59,7 +60,9 @@
       ? selected.systems.map(item => `<option value="${item.access}">${escapeText(item.label)}</option>`).join('')
       : '<option value="">Selecione a entidade para consultar os sistemas</option>';
     system.disabled = !selected?.systems?.length;
+    const remembered = [...system.options].find(option => option.textContent === preferredSystem);
     if ([...system.options].some(option => option.value === previous)) system.value = previous;
+    else if (remembered) system.value = remembered.value;
     system.dispatchEvent(new Event('change'));
   }
 
@@ -91,6 +94,7 @@
       const state = await response.json();
       if (!state.authenticated && authenticated) await refresh();
       const entities = state.entities || [];
+      preferredSystem = state.preferredSystem || '';
       const next = JSON.stringify({entities, preferred: state.preferredEntity});
       if (next === signature) return;
       signature = next;

@@ -68,7 +68,7 @@
           <label><input id="report" type="checkbox" checked> Relatórios</label>
         </div>
       </div>
-      <div class="wizard-actions"><button class="button secondary wizard-back" data-target="2">← Voltar</button><button class="button primary" id="analyze">Analisar diferenças <span>→</span></button></div>
+      <div class="wizard-actions"><button class="button secondary wizard-back" data-target="2">← Voltar</button><button class="button secondary" id="filters-open" type="button" title="Escolha quais artefatos buscar e sincronizar">⚲ Filtros <span class="filters-badge" id="filters-count" hidden>0</span></button><button class="button primary" id="analyze">Analisar diferenças <span>→</span></button></div>
     </section>
 
     <section class="wizard-panel results" data-panel="4" hidden>
@@ -80,6 +80,7 @@
       <div class="metrics">
         <div><b id="create">0</b><span>Novos</span></div>
         <div><b id="update">0</b><span>Atualizações</span></div>
+        <div><b id="push">0</b><span>Alterados localmente</span></div>
         <div><b id="unchanged">0</b><span>Inalterados</span></div>
         <div><b id="pending">0</b><span>Aguardando análise</span></div>
         <div><b id="problems">0</b><span>Conflitos / erros</span></div>
@@ -91,6 +92,7 @@
           <fieldset class="status-filters" aria-label="Filtrar pela situação">
             <label><input class="status-filter" type="checkbox" value="CRIAR" checked><span>Criar</span></label>
             <label><input class="status-filter" type="checkbox" value="ATUALIZAR" checked><span>Atualizar</span></label>
+            <label><input class="status-filter" type="checkbox" value="ENVIAR" checked><span>Local</span></label>
             <label><input class="status-filter" type="checkbox" value="INALTERADO" checked><span>Inalterado</span></label>
             <label><input class="status-filter" type="checkbox" value="CONFLITO,ERRO" checked><span>Conflito/erro</span></label>
           </fieldset>
@@ -99,7 +101,8 @@
           <label class="select-visible"><input id="select-page" type="checkbox"> Selecionar página</label>
           <button class="quiet select-all" id="select-all">Selecionar todos</button>
           <span class="selection-count" id="selection-count">0 selecionados</span>
-          <button class="button primary" id="sync" disabled>Sincronizar selecionados</button>
+          <button class="button primary" id="sync" disabled>↓ Baixar do Studio</button>
+          <button class="button primary push-button" id="push" disabled>↑ Publicar no Studio</button>
         </div>
       </div>
 
@@ -138,6 +141,41 @@
       <div class="folder-dialog-actions">
         <span id="folder-message"></span>
         <button class="button primary" id="folder-select">Selecionar esta pasta</button>
+      </div>
+    </section>
+  </div>
+
+  <div class="modal-backdrop" id="filters-modal" hidden>
+    <section class="folder-dialog filters-dialog" role="dialog" aria-modal="true" aria-labelledby="filters-title" aria-describedby="filters-description">
+      <div class="folder-dialog-head">
+        <div><span class="eyebrow">FILTROS</span><h2 id="filters-title">Quais artefatos buscar e sincronizar</h2></div>
+        <button class="quiet" id="filters-cancel" aria-label="Fechar">Fechar</button>
+      </div>
+      <p class="filters-description" id="filters-description">Salvos em <code id="filters-file">.studio-sync.json</code>, na raiz da pasta: vão para o Git e valem para todos que usam o repositório. Artefatos filtrados não são comparados nem baixados.</p>
+      <div class="filter-group ignore">
+        <h3>Ignorar quando</h3>
+        <div class="filter-pair">
+          <div class="filter-field"><label for="filter-ignore-words">O nome contém</label><div class="chip-input" data-field="ignorarPalavras" data-placeholder="ex.: [DEV]"><input id="filter-ignore-words" autocomplete="off" spellcheck="false"></div></div>
+          <span class="filter-and" aria-hidden="true">E</span>
+          <div class="filter-field"><label for="filter-ignore-attributes">Tem o atributo</label><div class="chip-input" data-field="ignorarAtributos" data-placeholder="ex.: centralExtensoesPadrao=Sim"><input id="filter-ignore-attributes" autocomplete="off" spellcheck="false"></div></div>
+        </div>
+      </div>
+      <div class="filter-group only">
+        <h3>Buscar somente quando</h3>
+        <div class="filter-pair">
+          <div class="filter-field"><label for="filter-only-words">O nome contém</label><div class="chip-input" data-field="somentePalavras" data-placeholder="vazio = todos"><input id="filter-only-words" autocomplete="off" spellcheck="false"></div></div>
+          <span class="filter-and" aria-hidden="true">E</span>
+          <div class="filter-field"><label for="filter-only-attributes">Tem o atributo</label><div class="chip-input" data-field="somenteAtributos" data-placeholder="vazio = todos"><input id="filter-only-attributes" autocomplete="off" spellcheck="false"></div></div>
+        </div>
+      </div>
+      <p class="filters-summary" id="filters-summary" aria-live="polite"></p>
+      <p class="filters-help">Digite e tecle <kbd>Enter</kbd> (ou saia do campo) para adicionar. No mesmo campo vale <b>qualquer um</b> dos valores (ou); entre campos diferentes, <b>todos</b> precisam valer (e). Maiúsculas e acentos não fazem diferença. Atributos no formato <code>chave=valor</code>; só a <code>chave</code> vale para qualquer valor, e <code>true</code>/<code>false</code> equivalem a Sim/Não.</p>
+      <div class="folder-dialog-actions">
+        <span id="filters-message"></span>
+        <div class="filters-actions">
+          <button class="button secondary" id="filters-close" type="button">Cancelar</button>
+          <button class="button primary" id="filters-save" type="button">Salvar filtros</button>
+        </div>
       </div>
     </section>
   </div>
