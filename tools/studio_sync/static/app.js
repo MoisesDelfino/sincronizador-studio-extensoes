@@ -263,6 +263,9 @@ function updateSelection() {
     : `${selectedChanges.size} selecionado(s)`;
   $('#sync').disabled = busy || pullCount === 0;
   $('#push').disabled = busy || pushCount === 0;
+  // Cada botão só aparece quando há o que baixar ou publicar.
+  $('#sync').hidden = !changes.some(change => change.status === 'CRIAR' || change.status === 'ATUALIZAR');
+  $('#push').hidden = !changes.some(change => change.status === 'ENVIAR');
   updateGuidance();
 }
 
@@ -279,7 +282,7 @@ function renderChanges() {
   else if (searched.length && !filtered.length) emptyMessage = 'Nenhum item corresponde às situações selecionadas.';
   $('#rows').innerHTML = rows.length ? rows.map(change => {
     const folderDetail = (change.directoryChanges || []).join(' ');
-    const detail = [change.message, folderDetail, change.path].filter(Boolean).join(' • ');
+    const detail = [change.message, folderDetail, change.relativePath || change.path].filter(Boolean).join(' • ');
     const displayedKind = kindLabel(change.kind);
     const problem = change.status === 'CONFLITO' || change.status === 'ERRO';
     const checkbox = change.actionable

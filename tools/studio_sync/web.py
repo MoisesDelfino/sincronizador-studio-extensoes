@@ -197,6 +197,19 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         return json.loads(self.rfile.read(length) or b"{}")
 
+    @staticmethod
+    def _relative_path(path: Path | None) -> str:
+        """Caminho exibido na interface, relativo à pasta escolhida."""
+        if path is None:
+            return ""
+        root = STATE.root
+        if root is None:
+            return str(path)
+        try:
+            return path.resolve().relative_to(root.resolve()).as_posix()
+        except ValueError:
+            return str(path)
+
     def do_GET(self) -> None:
         if self.rejected("GET"):
             return
@@ -217,6 +230,7 @@ class Handler(BaseHTTPRequestHandler):
                     "kind": change.artifact.kind.value if change and change.artifact else kind.value,
                     "title": change.artifact.title if change and change.artifact else title,
                     "path": str(change.path) if change and change.path else "",
+                    "relativePath": self._relative_path(change.path if change else None),
                     "message": change.message if change else "O conteúdo será carregado ao abrir esta página.",
                     "directoryChanges": list(change.directory_changes) if change else [],
                     "actionable": bool(

@@ -519,3 +519,5 @@ html[data-theme="light"] .toast-action.ERRO { color: #a92534; background: #fdebe
 html[data-theme="light"] .toast-action.CONFIRMAR { color: #8a5a00; background: #fdf1d8; }
 .toast-items li { grid-template-columns: 84px 1fr; }
 .toast-items li small { white-space: normal; }
+
+.selection-tools [hidden] { display: none; }
