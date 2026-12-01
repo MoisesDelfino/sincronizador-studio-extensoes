@@ -2,8 +2,6 @@ const $ = selector => document.querySelector(selector);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
 }[char]));
-// A situação ENVIAR (alterado só na pasta local) aparece como LOCAL na lista.
-const statusLabel = status => status === 'ENVIAR' ? 'LOCAL' : status;
 const kindLabel = kind => kind === 'JOB' ? 'SCRIPT' : kind;
 
 function setTheme(theme) {
@@ -237,13 +235,6 @@ function updateGuidance() {
   updateWizard();
 }
 
-// Itens marcados para baixar do Studio e para publicar nele (alterados só na pasta local).
-const selectedIndexes = push => changes
-  .filter(change => selectedChanges.has(change.index) && (change.status === 'ENVIAR') === push)
-  .map(change => change.index);
-const pullIndexes = () => selectedIndexes(false);
-const pushIndexes = () => selectedIndexes(true);
-
 function updateSelection() {
   const validIndexes = new Set(changes.filter(change => change.actionable).map(change => change.index));
   selectedChanges = new Set([...selectedChanges].filter(index => validIndexes.has(index)));
@@ -256,16 +247,8 @@ function updateSelection() {
   const allLoaded = changes.length > 0 && changes.every(change => change.loaded);
   const allSelected = allLoaded && allActionable.length > 0 && allActionable.every(change => selectedChanges.has(change.index));
   $('#select-all').textContent = allSelected ? 'Limpar seleção' : `Selecionar todos (${changes.length})`;
-  const pullCount = pullIndexes().length;
-  const pushCount = pushIndexes().length;
-  $('#selection-count').textContent = pullCount && pushCount
-    ? `${pullCount} para baixar · ${pushCount} para publicar`
-    : `${selectedChanges.size} selecionado(s)`;
-  $('#sync').disabled = busy || pullCount === 0;
-  $('#push').disabled = busy || pushCount === 0;
-  // Cada botão só aparece quando há o que baixar ou publicar.
-  $('#sync').hidden = !changes.some(change => change.status === 'CRIAR' || change.status === 'ATUALIZAR');
-  $('#push').hidden = !changes.some(change => change.status === 'ENVIAR');
+  $('#selection-count').textContent = `${selectedChanges.size} selecionado(s)`;
+  $('#sync').disabled = busy || selectedChanges.size === 0;
   updateGuidance();
 }
 
@@ -282,7 +265,7 @@ function renderChanges() {
   else if (searched.length && !filtered.length) emptyMessage = 'Nenhum item corresponde às situações selecionadas.';
   $('#rows').innerHTML = rows.length ? rows.map(change => {
     const folderDetail = (change.directoryChanges || []).join(' ');
-    const detail = [change.message, folderDetail, change.relativePath || change.path].filter(Boolean).join(' • ');
+    const detail = [change.message, folderDetail, change.path].filter(Boolean).join(' • ');
     const displayedKind = kindLabel(change.kind);
     const problem = change.status === 'CONFLITO' || change.status === 'ERRO';
     const checkbox = change.actionable
@@ -290,7 +273,7 @@ function renderChanges() {
       : '<span class="not-actionable" title="Este item precisa ser revisado">—</span>';
     return `<tr class="${problem ? 'problem-row' : ''}">
       <td class="select-column">${checkbox}</td>
-      <td class="status-cell"><span class="badge ${esc(change.status)}">${esc(statusLabel(change.status))}</span></td>
+      <td class="status-cell"><span class="badge ${esc(change.status)}">${esc(change.status)}</span></td>
       <td class="type-cell" title="${esc(displayedKind)}">${esc(displayedKind)}</td>
       <td class="file-name" title="${esc(change.title)}">
         <span class="file-title">${esc(change.title)}</span>
@@ -352,7 +335,6 @@ async function refresh() {
   $('#login').textContent = state.authenticated ? 'Trocar conta ↗' : 'Entrar no Studio Extensões ↗';
   $('#create').textContent = state.counts.CRIAR;
   $('#update').textContent = state.counts.ATUALIZAR;
-  $('#push').textContent = state.counts.ENVIAR || 0;
   $('#unchanged').textContent = state.counts.INALTERADO;
   $('#pending').textContent = state.counts.PENDENTE || 0;
   $('#problems').textContent = state.counts.CONFLITO + state.counts.ERRO;
@@ -722,7 +704,7 @@ $('#analyze').onclick = () => action(async signal => {
 });
 
 $('#sync').onclick = async () => {
-  const indexes = pullIndexes();
+  const indexes = [...selectedChanges];
   if (!indexes.length) return toast('Selecione ao menos um script.');
   const directoryChanges = [...new Set(
     changes
@@ -738,76 +720,6 @@ $('#sync').onclick = async () => {
     selectedChanges.clear();
     await loadChanges();
   });
-};
-
-const PUBLISH_LABELS = {PUBLICADO: 'PUBLICADO', BLOQUEADO: 'BLOQUEADO', CONFIRMAR: 'CONFIRMAR', ERRO: 'ERRO'};
-
-function publicationToast(items) {
-  const element = $('#toast');
-  const count = outcome => items.filter(item => item.outcome === outcome).length;
-  const published = count('PUBLICADO');
-  const problems = items.length - published;
-  const visible = items.slice(0, 5);
-  const remaining = Math.max(0, items.length - visible.length);
-  clearTimeout(toastTimer);
-  element.className = 'toast sync-toast';
-  element.innerHTML = `
-    <div class="toast-head">
-      <span class="toast-success" aria-hidden="true">${problems ? '!' : '✓'}</span>
-      <div><strong>${problems ? 'Publicação com pendências' : 'Publicação concluída'}</strong><small>${published} de ${items.length} item(ns) publicado(s)</small></div>
-      <button type="button" class="toast-close" aria-label="Fechar notificação">×</button>
-    </div>
-    <ul class="toast-items">${visible.map(item => `
-      <li title="${esc(item.message)}">
-        <span class="toast-action ${esc(item.outcome)}">${esc(PUBLISH_LABELS[item.outcome] || item.outcome)}</span>
-        <div><strong>${esc(item.title)}</strong><small>${esc(item.message)}</small></div>
-      </li>`).join('')}
-    </ul>
-    ${remaining ? `<p class="toast-more">e mais ${remaining} item(ns).</p>` : ''}`;
-  element.querySelector('.toast-close').onclick = () => element.classList.remove('show');
-  element.classList.add('show');
-  toastTimer = setTimeout(() => element.classList.remove('show'), problems ? 20000 : 9000);
-}
-
-$('#push').onclick = async () => {
-  const indexes = pushIndexes();
-  if (!indexes.length) return toast('Selecione ao menos um item alterado localmente.');
-  if (!await confirmAction({
-    eyebrow: 'CONFIRMAR PUBLICAÇÃO',
-    title: 'Publicar no Studio?',
-    description: 'O código local de cada item será publicado como uma nova versão no Studio Extensões. '
-      + 'Os parâmetros não são enviados. Esta ferramenta não desfaz publicações.',
-    acceptLabel: 'Publicar agora →',
-    icon: '↑',
-    count: indexes.length
-  })) return;
-  const send = (list, overwrite = []) => action(async signal => {
-    const data = await request('/api/push', {
-      method: 'POST', signal, body: JSON.stringify({changes: list, overwrite})
-    });
-    results.push(...data.items);
-    await loadChanges();
-  });
-  const results = [];
-  await send(indexes);
-  // Itens com rascunho pessoal diferente no Studio só seguem se a pessoa confirmar a substituição.
-  const needing = results.filter(item => item.outcome === 'CONFIRMAR');
-  if (needing.length && await confirmAction({
-    eyebrow: 'RASCUNHO EXISTENTE',
-    title: 'Substituir o seu rascunho no Studio?',
-    description: `Você já tem um rascunho com outro conteúdo no Studio para: ${needing.map(item => item.title).join(', ')}. `
-      + 'Publicar vai substituí-lo pelo código local.',
-    acceptLabel: 'Substituir e publicar',
-    icon: '!',
-    count: needing.length
-  })) {
-    const indexesToOverwrite = needing.map(item => item.index);
-    results.splice(0, results.length, ...results.filter(item => item.outcome !== 'CONFIRMAR'));
-    await send(indexesToOverwrite, indexesToOverwrite);
-  }
-  selectedChanges.clear();
-  updateSelection();
-  publicationToast(results);
 };
 
 $('#undo').onclick = async () => {

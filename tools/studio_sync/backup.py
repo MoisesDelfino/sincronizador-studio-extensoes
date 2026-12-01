@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .models import ChangeKind, SyncChange
+from .revisions import DIRECTORY as INDEX_DIRECTORY
 
 
 def default_backup_root() -> Path:
@@ -31,10 +32,6 @@ def _tree_digest(path: Path) -> str:
     digest = hashlib.sha256()
     if not path.exists():
         digest.update(b"missing")
-        return digest.hexdigest()
-    if path.is_file() and not path.is_symlink():
-        digest.update(b"file")
-        digest.update(path.read_bytes())
         return digest.hexdigest()
     for item in sorted(path.rglob("*"), key=lambda value: value.as_posix()):
         relative = item.relative_to(path).as_posix().encode("utf-8")
@@ -63,18 +60,6 @@ def _write_json_atomic(path: Path, value: dict[str, Any]) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def _prune_empty_parents(path: Path, repository: Path) -> None:
-    """Remove pastas que ficaram vazias, sem nunca subir além do repositório."""
-    base = repository.resolve()
-    current = path.resolve()
-    while current != base and base in current.parents:
-        try:
-            current.rmdir()
-        except OSError:
-            return
-        current = current.parent
-
-
 def _restore_file(source: Path, target: Path) -> None:
     descriptor, temporary_name = tempfile.mkstemp(
         prefix=f".{target.name}.", suffix=".tmp", dir=target.parent
@@ -101,6 +86,7 @@ class BackupStore:
         repository: Path,
         changes: list[SyncChange],
         directory_moves: list[tuple[Path, Path]] | None = None,
+        extra_files: list[tuple[Path, bytes]] | None = None,
     ) -> tuple[str, dict[str, Any]]:
         repository = repository.resolve()
         backup_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:8]
@@ -130,43 +116,57 @@ class BackupStore:
             if not path.exists():
                 continue
             backup_name = f"{index:06d}"
-            is_file = path.is_file() and not path.is_symlink()
-            if is_file:
-                # Arquivos soltos migrados para a pasta do artefato também são movimentações.
-                shutil.copy2(path, directory_backups / backup_name)
-            else:
-                shutil.copytree(path, directory_backups / backup_name, symlinks=True)
+            shutil.copytree(path, directory_backups / backup_name, symlinks=True)
             snapshots.append({
                 "path": path.relative_to(repository).as_posix(),
                 "backup": backup_name,
-                "file": is_file,
             })
         entries: list[dict[str, Any]] = []
-        index = 0
-        for change in changes:
+        for index, change in enumerate(changes):
             if change.path is None or change.artifact is None:
                 continue
-            for write_path, text in change.writes:
-                target = write_path.resolve()
-                try:
-                    relative = target.relative_to(repository)
-                except ValueError as exc:
-                    raise BackupError(f"Arquivo fora do repositório: {target}") from exc
-                covered = any(target == path or path in target.parents for path in affected_directories)
-                existed = target.is_file()
-                entry: dict[str, Any] = {
-                    "path": relative.as_posix(),
-                    "action": (ChangeKind.UPDATE if existed else ChangeKind.CREATE).value,
-                    "after_sha256": _digest(text.encode("utf-8")),
-                    "backup": "",
-                    "directory_covered": covered,
-                }
-                if existed and not covered:
-                    backup_name = f"{index:06d}.bak"
-                    shutil.copy2(target, files / backup_name)
-                    entry["backup"] = backup_name
-                entries.append(entry)
-                index += 1
+            target = change.path.resolve()
+            try:
+                relative = target.relative_to(repository)
+            except ValueError as exc:
+                raise BackupError(f"Arquivo fora do repositório: {target}") from exc
+            source = change.artifact.source_code.encode("utf-8")
+            entry: dict[str, Any] = {
+                "path": relative.as_posix(),
+                "action": change.status.value,
+                "after_sha256": _digest(source),
+                "backup": "",
+                "directory_covered": any(
+                    target == path or path in target.parents
+                    for path in affected_directories
+                ),
+            }
+            if change.status is ChangeKind.UPDATE and not entry["directory_covered"]:
+                backup_name = f"{index:06d}.bak"
+                shutil.copy2(target, files / backup_name)
+                entry["backup"] = backup_name
+            entries.append(entry)
+        # Arquivos gravados junto com os artefatos (como o índice de revisões): entram no backup
+        # e no desfazer como qualquer outro.
+        for offset, (extra, content) in enumerate(extra_files or []):
+            target = extra.resolve()
+            try:
+                relative = target.relative_to(repository)
+            except ValueError as exc:
+                raise BackupError(f"Arquivo fora do repositório: {target}") from exc
+            existed = target.is_file()
+            entry = {
+                "path": relative.as_posix(),
+                "action": (ChangeKind.UPDATE if existed else ChangeKind.CREATE).value,
+                "after_sha256": _digest(content),
+                "backup": "",
+                "directory_covered": False,
+            }
+            if existed:
+                backup_name = f"{len(changes) + offset:06d}.bak"
+                shutil.copy2(target, files / backup_name)
+                entry["backup"] = backup_name
+            entries.append(entry)
         manifest: dict[str, Any] = {
             "id": backup_id,
             "repository": str(repository),
@@ -236,17 +236,11 @@ class BackupStore:
                 shutil.rmtree(target)
             elif target.exists() or target.is_symlink():
                 target.unlink()
-            # Pastas de artefato criadas só para receber a movimentação deixam de existir.
-            _prune_empty_parents(target.parent, repository)
         directory = self.root / backup_id / "directories"
         for snapshot in manifest.get("directory_snapshots", []):
             target = repository / str(snapshot["path"])
             target.parent.mkdir(parents=True, exist_ok=True)
-            backup = directory / str(snapshot["backup"])
-            if snapshot.get("file"):
-                shutil.copy2(backup, target)
-            else:
-                shutil.copytree(backup, target, symlinks=True)
+            shutil.copytree(directory / str(snapshot["backup"]), target, symlinks=True)
         return len(manifest.get("directory_moves", []))
 
     def abort(self, backup_id: str, manifest: dict[str, Any], repository: Path) -> None:
@@ -260,7 +254,6 @@ class BackupStore:
                 continue
             if entry.get("action") == ChangeKind.CREATE.value:
                 target.unlink()
-                _prune_empty_parents(target.parent, repository)
             else:
                 _restore_file(directory / "files" / str(entry["backup"]), target)
         self._restore_directories(backup_id, manifest, repository)
@@ -310,16 +303,17 @@ class BackupStore:
 
         restored = 0
         for entry, target in reversed(resolved):
+            # O índice de revisões é restaurado junto, mas não conta como artefato.
+            counts = not str(entry["path"]).startswith(f"{INDEX_DIRECTORY}/")
             if entry.get("directory_covered"):
                 restored += 1
                 continue
             if entry.get("action") == ChangeKind.CREATE.value:
                 target.unlink()
-                _prune_empty_parents(target.parent, repository)
             else:
                 source = directory / "files" / str(entry["backup"])
                 _restore_file(source, target)
-            restored += 1
+            restored += counts
         self._restore_directories(backup_id, manifest, repository)
         manifest["status"] = "undone"
         manifest["undone_at"] = datetime.now(timezone.utc).isoformat()

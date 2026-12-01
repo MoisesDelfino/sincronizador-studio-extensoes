@@ -26,17 +26,8 @@ DEFAULT_REDIRECT_URI = f"{ORIGIN}/auth-callback.html"
 REPORTS_ORIGIN = "https://relatorios.plataforma.betha.cloud"
 
 
-PARAMETERIZED_KINDS = frozenset({ArtifactKind.JOB, ArtifactKind.DYNAMIC_SOURCE})
-# Campos que mudam a cada revisão ou consulta e só gerariam diferenças sem significado.
-VOLATILE_PARAMETER_FIELDS = frozenset({"id", "revisao", "dadosUpload"})
-
-
 class StudioApiError(RuntimeError):
     pass
-
-
-class PublishError(StudioApiError):
-    """O Studio recusou a publicação, por exemplo por erro de compilação."""
 
 
 class SessionExpiredError(StudioApiError):
@@ -201,60 +192,6 @@ def _descriptive_text(mapping: dict[str, Any], expected_ids: set[str]) -> str | 
     return max(candidates, default=(0, ""))[1] or None
 
 
-def artifact_metadata(kind: ArtifactKind, detail: dict[str, Any]) -> dict[str, Any]:
-    """Seleciona os dados estáveis do detalhe da extensão para o metadados.json."""
-    reference = detail.get("referencia")
-    if not isinstance(reference, dict):
-        reference = {}
-    properties = {
-        str(item["chave"]): item.get("valor")
-        for item in (detail.get("propriedades") or [])
-        if isinstance(item, dict) and item.get("chave")
-    }
-    metadata = {
-        "id": str(reference.get("id") or ""),
-        "revisao": str(reference.get("revisao") or ""),
-        "versao": reference.get("versao"),
-        "tipo": kind.value,
-        "titulo": detail.get("titulo"),
-        "descricao": detail.get("descricao"),
-        "natureza": detail.get("natureza"),
-        "identificadorPublico": properties.get("identificadorPublico") or None,
-        "identificador": properties.get("identificador") or None,
-        "tags": detail.get("tags") or [],
-        "atributos": detail.get("atributos") or [],
-        "eventos": detail.get("eventos") or [],
-        "propriedades": properties,
-        "licenca": detail.get("licenca"),
-        "compatibilidades": detail.get("compatibilidades") or [],
-        "contexto": detail.get("contexto"),
-        "criadoEm": detail.get("criadoEm"),
-        "criadoPor": detail.get("criadoPor"),
-        "atualizadoEm": detail.get("atualizadoEm"),
-        "atualizadoPor": detail.get("atualizadoPor"),
-    }
-    if kind is ArtifactKind.REPORT:
-        # identificadorScript aponta para o identificadorPublico da fonte dinâmica usada.
-        metadata["fonteDados"] = {
-            "origem": properties.get("origemFonteDados") or None,
-            "identificadorScript": properties.get("identificadorScript") or None,
-            "chaveFonte": properties.get("chaveFonte") or None,
-        }
-    return metadata
-
-
-def _stable_parameters(data: Any) -> list[Any]:
-    parameters = data.get("parametros") if isinstance(data, dict) else data
-    if not isinstance(parameters, list):
-        raise StudioApiError("Formato inesperado nos parâmetros do script.")
-    return [
-        {key: value for key, value in item.items() if key not in VOLATILE_PARAMETER_FIELDS}
-        if isinstance(item, dict)
-        else item
-        for item in parameters
-    ]
-
-
 def _systems(value: Any) -> list[tuple[str, str]]:
     values = value if isinstance(value, list) else [value]
     result: list[tuple[str, str]] = []
@@ -288,9 +225,6 @@ class StudioApi:
         # Espera entre tentativas; os testes a zeram.
         self.retry_delay = 0.5
         self._refresh_lock = threading.Lock()
-        # Detalhes já consultados por fetch_artifact, reaproveitados nos metadados.
-        self._details: dict[tuple[str, str], dict[str, Any]] = {}
-        self._details_lock = threading.Lock()
         self.session = session or requests.Session()
         self.session.headers.update(
             {
@@ -411,75 +345,6 @@ class StudioApi:
             raise StudioApiError(f"Resposta JSON inválida recebida de {url}") from exc
 
     @staticmethod
-    def _rejection_message(response: requests.Response) -> str:
-        try:
-            data = response.json()
-        except ValueError:
-            data = None
-        messages: list[str] = []
-        for item in _walk_dicts(data):
-            text = _first(item, "message", "mensagem", "descricao")
-            if isinstance(text, str) and text.strip() and text.strip() not in messages:
-                messages.append(text.strip())
-        if messages:
-            return "; ".join(messages[:5])
-        return response.text.strip()[:300] or f"HTTP {response.status_code}"
-
-    def _write(self, method: str, url: str, *, report: bool = False, **kwargs: Any) -> requests.Response:
-        """Escrita sem novas tentativas; recusas de validação (400, 409 e 422) viram PublishError."""
-        headers = dict(kwargs.pop("headers", {}))
-        if report:
-            headers.update({"Origin": REPORTS_ORIGIN, "Referer": f"{REPORTS_ORIGIN}/"})
-        try:
-            response = self._authorized(
-                lambda: self.session.request(method, url, headers=headers, timeout=self.timeout, **kwargs)
-            )
-        except requests.RequestException as exc:
-            raise StudioApiError(f"Falha ao consultar {url}: {exc}") from exc
-        if response.status_code in (400, 409, 422):
-            raise PublishError(self._rejection_message(response))
-        try:
-            response.raise_for_status()
-        except requests.RequestException as exc:
-            raise StudioApiError(f"Falha ao consultar {url}: {exc}") from exc
-        return response
-
-    @staticmethod
-    def _draft_json(response: requests.Response, action: str) -> dict[str, Any]:
-        try:
-            data = response.json()
-        except ValueError as exc:
-            raise StudioApiError(f"Resposta inválida ao {action}.") from exc
-        if not isinstance(data, dict):
-            raise StudioApiError(f"Formato inesperado ao {action}.")
-        return data
-
-    @staticmethod
-    def _report_component(draft: dict[str, Any]) -> str:
-        component = draft.get("componentePrincipal")
-        return str(component.get("id") or "") if isinstance(component, dict) else ""
-
-    @staticmethod
-    def _extension_type(kind: ArtifactKind) -> str:
-        return "RELATORIO" if kind is ArtifactKind.REPORT else "SCRIPT"
-
-    def current_revision(self, kind: ArtifactKind, script_id: str) -> str:
-        """Revisão publicada agora, sem cache, para validar um envio."""
-        detail = self._json(f"{EXTENSIONS_BASE}/extensao/{self._extension_type(kind)}/{quote(script_id, safe='')}")
-        if not isinstance(detail, dict):
-            raise StudioApiError("Formato inesperado no detalhe da extensão.")
-        return self._reference(detail)[1]
-
-    def download_report(self, report_id: str, title: str = "") -> str:
-        """JRXML do componente principal na revisão publicada agora."""
-        response = self._post(
-            f"{REPORTS_BASE}/relatorios/{quote(report_id, safe='')}/download",
-            json=[],
-            headers={"Origin": REPORTS_ORIGIN, "Referer": f"{REPORTS_ORIGIN}/"},
-        )
-        return self._jrxml(response, title or report_id)
-
-    @staticmethod
     def _jrxml(response: requests.Response, title: str) -> str:
         try:
             source = response.content.decode("utf-8-sig")
@@ -488,103 +353,6 @@ class StudioApi:
         if not source.lstrip().startswith("<?xml"):
             raise StudioApiError(f"O download de '{title}' não contém um JRXML válido.")
         return source
-
-    def open_draft(self, kind: ArtifactKind, artifact_id: str) -> dict[str, Any]:
-        """Abre o rascunho pessoal do artefato, criando-o quando ainda não existe."""
-        artifact = quote(artifact_id, safe="")
-        if kind is ArtifactKind.REPORT:
-            # 201 quando cria; 200 devolve o rascunho que já existia.
-            response = self._write(
-                "POST", f"{REPORTS_BASE}/relatorios/{artifact}/rascunhos", report=True,
-                data=b"{}", headers={"Content-Type": "application/json"},
-            )
-        else:
-            response = self._write(
-                "POST", f"{SCRIPTS_BASE}/scripts/{artifact}/acoes/rascunho",
-                data=b"{}", headers={"Content-Type": "application/json"},
-            )
-        draft = self._draft_json(response, "abrir o rascunho")
-        if not draft.get("id"):
-            raise StudioApiError("O Studio não retornou o rascunho do artefato.")
-        if kind is ArtifactKind.REPORT and not self._report_component(draft):
-            raise StudioApiError("O rascunho do relatório não informa o componente principal.")
-        return draft
-
-    def draft_source(self, kind: ArtifactKind, draft: dict[str, Any]) -> str | None:
-        """Código atual do rascunho; None quando ele ainda não foi alterado."""
-        if kind is not ArtifactKind.REPORT:
-            source = draft.get("codigoFonte")
-            return None if source is None else str(source)
-        if not draft.get("atualizacaoDefinicao"):
-            return None
-        response = self._write(
-            "POST",
-            f"{REPORTS_BASE}/rascunhos/{quote(str(draft['id']), safe='')}/componentes/"
-            f"{quote(self._report_component(draft), safe='')}/download",
-            report=True, data=b"[]", headers={"Content-Type": "application/json"},
-        )
-        return self._jrxml(response, "rascunho")
-
-    def save_draft_source(self, kind: ArtifactKind, draft: dict[str, Any], source: str) -> str | None:
-        """Grava o código no rascunho; a nova versão só existe após publish_draft.
-
-        Devolve o código confirmado pelo Studio, ou None quando a resposta não o inclui."""
-        draft_id = quote(str(draft["id"]), safe="")
-        if kind is ArtifactKind.REPORT:
-            # O editor envia o JRXML como arquivo multipart no campo "report" do componente principal.
-            self._write(
-                "POST",
-                f"{REPORTS_BASE}/rascunhos/{draft_id}/componentes/"
-                f"{quote(self._report_component(draft), safe='')}/acoes/atualizar-definicao",
-                report=True,
-                files={"report": ("relatorio.jrxml", source.encode("utf-8"), "application/octet-stream")},
-            )
-            return None
-        # O editor oficial envia o código puro com este Content-Type, sem serializar em JSON.
-        response = self._write(
-            "PUT", f"{SCRIPTS_BASE}/rascunhos/{draft_id}/fonte",
-            data=source.encode("utf-8"), headers={"Content-Type": "application/json;charset=UTF-8"},
-        )
-        saved = self._draft_json(response, "salvar o rascunho").get("codigoFonte")
-        return saved if isinstance(saved, str) else None
-
-    def publish_draft(self, kind: ArtifactKind, draft_id: str) -> dict[str, Any]:
-        """Publica o rascunho como nova versão do artefato."""
-        draft = quote(draft_id, safe="")
-        if kind is ArtifactKind.REPORT:
-            # Inconsistências no relatório chegam como HTTP 400.
-            response = self._write(
-                "POST", f"{REPORTS_BASE}/rascunhos/{draft}/acoes/publicar", report=True,
-                data=b"{}", headers={"Content-Type": "application/json"},
-            )
-            return self._draft_json(response, "publicar o relatório")
-        response = self._write(
-            "POST", f"{SCRIPTS_BASE}/rascunhos/{draft}/acoes/publicar",
-            data=b"{}", headers={"Content-Type": "application/json"},
-        )
-        data = self._draft_json(response, "publicar o script")
-        # Erros de compilação chegam com HTTP 200 e error=true.
-        if data.get("error"):
-            details: list[str] = []
-            for item in data.get("errors") or []:
-                if not isinstance(item, dict):
-                    continue
-                if item.get("lineNumber"):
-                    details.append(
-                        f"linha {item['lineNumber']}, coluna {item.get('columnNumber')}: {item.get('message')}"
-                    )
-                else:
-                    details.append(str(item.get("message")))
-            summary = data.get("consoleText") or "O Studio recusou a publicação."
-            raise PublishError(f"{summary} {'; '.join(details)}".strip())
-        return data
-
-    def discard_draft(self, kind: ArtifactKind, draft_id: str) -> None:
-        draft = quote(draft_id, safe="")
-        if kind is ArtifactKind.REPORT:
-            self._write("DELETE", f"{REPORTS_BASE}/rascunhos/{draft}", report=True)
-        else:
-            self._write("DELETE", f"{SCRIPTS_BASE}/rascunhos/{draft}")
 
     def _post(self, url: str, **kwargs: Any) -> requests.Response:
         try:
@@ -984,8 +752,6 @@ class StudioApi:
         # O detalhe é a fonte confiável da revisão atual.
         detail = self._json(f"{EXTENSIONS_BASE}/extensao/SCRIPT/{quote(script_id, safe='')}")
         if isinstance(detail, dict):
-            with self._details_lock:
-                self._details[("SCRIPT", script_id)] = detail
             detail_script_id, detail_revision_id = self._reference(detail)
             script_id = detail_script_id or script_id
             revision_id = detail_revision_id or revision_id
@@ -1009,116 +775,3 @@ class StudioApi:
             pass
         return artifact
 
-    def _detail(self, kind: ArtifactKind, script_id: str) -> dict[str, Any]:
-        extension_type = self._extension_type(kind)
-        with self._details_lock:
-            cached = self._details.pop((extension_type, script_id), None)
-        if cached is not None:
-            return cached
-        detail = self._json(f"{EXTENSIONS_BASE}/extensao/{extension_type}/{quote(script_id, safe='')}")
-        if not isinstance(detail, dict):
-            raise StudioApiError("Formato inesperado no detalhe da extensão.")
-        return detail
-
-    def parameters(self, kind: ArtifactKind, script_id: str, revision_id: str) -> list[Any] | None:
-        """Parâmetros estáveis da revisão; None para tipos sem parâmetros."""
-        if kind not in PARAMETERIZED_KINDS or not revision_id:
-            return None
-        context = self.credentials.user_access
-        cached = self.cache.get_value(context, "parametros", script_id, revision_id)
-        if isinstance(cached, list):
-            return cached
-        data = self._json(
-            f"{SCRIPTS_BASE}/scripts/{quote(script_id, safe='')}/revisoes/{quote(revision_id, safe='')}/parametros/complete"
-        )
-        parameters = _stable_parameters(data)
-        try:
-            self.cache.put_value(context, "parametros", script_id, revision_id, parameters)
-        except OSError:
-            pass
-        return parameters
-
-    def history(self, kind: ArtifactKind, script_id: str) -> list[dict[str, Any]]:
-        result: list[dict[str, Any]] = []
-        offset = 0
-        seen_offsets: set[int] = set()
-        while True:
-            if offset in seen_offsets:
-                raise StudioApiError("Loop detectado durante a paginação do histórico.")
-            seen_offsets.add(offset)
-            data = self._json(
-                f"{EXTENSIONS_BASE}/revisao/{self._extension_type(kind)}",
-                params={
-                    "filter": f"id = '{script_id}'",
-                    "sort": "criadoEm desc",
-                    "offset": str(offset),
-                    "limit": "20",
-                },
-            )
-            if not isinstance(data, dict) or not isinstance(data.get("content"), list):
-                raise StudioApiError("Formato inesperado no histórico de revisões.")
-            content = data["content"]
-            for item in content:
-                if not isinstance(item, dict):
-                    continue
-                reference = item.get("referencia")
-                if not isinstance(reference, dict):
-                    reference = {}
-                result.append(
-                    {
-                        "versao": reference.get("versao"),
-                        "revisao": str(reference.get("revisao") or ""),
-                        "criadoEm": item.get("criadoEm"),
-                        "criadoPor": item.get("criadoPor"),
-                    }
-                )
-            if not data.get("hasNext") or not content:
-                return result
-            offset += len(content)
-
-    def fetch_revision_parameters(self, kind: ArtifactKind, script_id: str, revision_id: str) -> list[Any] | None:
-        return self.parameters(kind, script_id, revision_id)
-
-    @staticmethod
-    def _optional(loader: Any) -> Any:
-        """Informações complementares não impedem a sincronização do código-fonte."""
-        try:
-            return loader()
-        except SessionExpiredError:
-            raise
-        except StudioApiError:
-            return None
-
-    def fetch_artifact_details(self, artifact: RemoteArtifact) -> RemoteArtifact:
-        """Completa o artefato com metadados, parâmetros e histórico; o indisponível fica None."""
-        kind, script_id = artifact.kind, artifact.script_id
-        return replace(
-            artifact,
-            metadata=self._optional(lambda: artifact_metadata(kind, self._detail(kind, script_id))),
-            parameters=self._optional(lambda: self.parameters(kind, script_id, artifact.revision_id)),
-            history=self._optional(lambda: self.history(kind, script_id)),
-        )
-
-    def draft_parameters(self, draft_id: str) -> list[Any]:
-        """Parâmetros completos do rascunho, com ids, layout e configuração dinâmica."""
-        data = self._json(f"{SCRIPTS_BASE}/rascunhos/{quote(str(draft_id), safe='')}/parametros/complete")
-        parameters = data.get("parametros") if isinstance(data, dict) else None
-        if not isinstance(parameters, list):
-            raise StudioApiError("Formato inesperado nos parâmetros do rascunho.")
-        return parameters
-
-    def save_draft_parameter(self, draft_id: str, parameter_id: str | None, body: dict[str, Any]) -> dict[str, Any]:
-        """Cria (sem id) ou altera um parâmetro do rascunho, como o editor oficial."""
-        url = f"{SCRIPTS_BASE}/rascunhos/{quote(str(draft_id), safe='')}/parametros"
-        headers = {"Content-Type": "application/json"}
-        if parameter_id is None:
-            response = self._write("POST", url, json=body, headers=headers)
-        else:
-            response = self._write("PUT", f"{url}/{quote(str(parameter_id), safe='')}", json=body, headers=headers)
-        return self._draft_json(response, "salvar o parâmetro")
-
-    def delete_draft_parameter(self, draft_id: str, parameter_id: str) -> None:
-        self._write(
-            "DELETE",
-            f"{SCRIPTS_BASE}/rascunhos/{quote(str(draft_id), safe='')}/parametros/{quote(str(parameter_id), safe='')}",
-        )
