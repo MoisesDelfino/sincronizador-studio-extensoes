@@ -25,8 +25,9 @@ class WebPushTest(unittest.TestCase):
         self.state.root = self.root
         self.changes = []
         for number in (1, 2, 3):
-            path = self.root / f"S{number}.groovy"
-            path.write_text(f"local {number}", encoding="utf-8")
+            path = self.root / "Scripts" / f"{number}_S{number}"
+            path.mkdir(parents=True)
+            (path / "codigo.groovy").write_text(f"local {number}", encoding="utf-8")
             artifact = RemoteArtifact(ArtifactKind.JOB, f"S{number}", str(number), "5", "studio")
             self.changes.append(SyncChange(ChangeKind.PUSH, artifact, path, local_source=f"local {number}"))
         self.changes.append(SyncChange(ChangeKind.UPDATE, self.changes[0].artifact, self.changes[0].path))

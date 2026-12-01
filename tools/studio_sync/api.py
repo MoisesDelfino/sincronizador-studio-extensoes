@@ -26,6 +26,11 @@ DEFAULT_REDIRECT_URI = f"{ORIGIN}/auth-callback.html"
 REPORTS_ORIGIN = "https://relatorios.plataforma.betha.cloud"
 
 
+PARAMETERIZED_KINDS = frozenset({ArtifactKind.JOB, ArtifactKind.DYNAMIC_SOURCE})
+# Campos que mudam a cada revisão ou consulta e só gerariam diferenças sem significado.
+VOLATILE_PARAMETER_FIELDS = frozenset({"id", "revisao", "dadosUpload"})
+
+
 class StudioApiError(RuntimeError):
     pass
 
@@ -196,6 +201,60 @@ def _descriptive_text(mapping: dict[str, Any], expected_ids: set[str]) -> str | 
     return max(candidates, default=(0, ""))[1] or None
 
 
+def artifact_metadata(kind: ArtifactKind, detail: dict[str, Any]) -> dict[str, Any]:
+    """Seleciona os dados estáveis do detalhe da extensão para o metadados.json."""
+    reference = detail.get("referencia")
+    if not isinstance(reference, dict):
+        reference = {}
+    properties = {
+        str(item["chave"]): item.get("valor")
+        for item in (detail.get("propriedades") or [])
+        if isinstance(item, dict) and item.get("chave")
+    }
+    metadata = {
+        "id": str(reference.get("id") or ""),
+        "revisao": str(reference.get("revisao") or ""),
+        "versao": reference.get("versao"),
+        "tipo": kind.value,
+        "titulo": detail.get("titulo"),
+        "descricao": detail.get("descricao"),
+        "natureza": detail.get("natureza"),
+        "identificadorPublico": properties.get("identificadorPublico") or None,
+        "identificador": properties.get("identificador") or None,
+        "tags": detail.get("tags") or [],
+        "atributos": detail.get("atributos") or [],
+        "eventos": detail.get("eventos") or [],
+        "propriedades": properties,
+        "licenca": detail.get("licenca"),
+        "compatibilidades": detail.get("compatibilidades") or [],
+        "contexto": detail.get("contexto"),
+        "criadoEm": detail.get("criadoEm"),
+        "criadoPor": detail.get("criadoPor"),
+        "atualizadoEm": detail.get("atualizadoEm"),
+        "atualizadoPor": detail.get("atualizadoPor"),
+    }
+    if kind is ArtifactKind.REPORT:
+        # identificadorScript aponta para o identificadorPublico da fonte dinâmica usada.
+        metadata["fonteDados"] = {
+            "origem": properties.get("origemFonteDados") or None,
+            "identificadorScript": properties.get("identificadorScript") or None,
+            "chaveFonte": properties.get("chaveFonte") or None,
+        }
+    return metadata
+
+
+def _stable_parameters(data: Any) -> list[Any]:
+    parameters = data.get("parametros") if isinstance(data, dict) else data
+    if not isinstance(parameters, list):
+        raise StudioApiError("Formato inesperado nos parâmetros do script.")
+    return [
+        {key: value for key, value in item.items() if key not in VOLATILE_PARAMETER_FIELDS}
+        if isinstance(item, dict)
+        else item
+        for item in parameters
+    ]
+
+
 def _systems(value: Any) -> list[tuple[str, str]]:
     values = value if isinstance(value, list) else [value]
     result: list[tuple[str, str]] = []
@@ -229,6 +288,9 @@ class StudioApi:
         # Espera entre tentativas; os testes a zeram.
         self.retry_delay = 0.5
         self._refresh_lock = threading.Lock()
+        # Detalhes já consultados por fetch_artifact, reaproveitados nos metadados.
+        self._details: dict[tuple[str, str], dict[str, Any]] = {}
+        self._details_lock = threading.Lock()
         self.session = session or requests.Session()
         self.session.headers.update(
             {
@@ -922,6 +984,8 @@ class StudioApi:
         # O detalhe é a fonte confiável da revisão atual.
         detail = self._json(f"{EXTENSIONS_BASE}/extensao/SCRIPT/{quote(script_id, safe='')}")
         if isinstance(detail, dict):
+            with self._details_lock:
+                self._details[("SCRIPT", script_id)] = detail
             detail_script_id, detail_revision_id = self._reference(detail)
             script_id = detail_script_id or script_id
             revision_id = detail_revision_id or revision_id
@@ -945,3 +1009,116 @@ class StudioApi:
             pass
         return artifact
 
+    def _detail(self, kind: ArtifactKind, script_id: str) -> dict[str, Any]:
+        extension_type = self._extension_type(kind)
+        with self._details_lock:
+            cached = self._details.pop((extension_type, script_id), None)
+        if cached is not None:
+            return cached
+        detail = self._json(f"{EXTENSIONS_BASE}/extensao/{extension_type}/{quote(script_id, safe='')}")
+        if not isinstance(detail, dict):
+            raise StudioApiError("Formato inesperado no detalhe da extensão.")
+        return detail
+
+    def parameters(self, kind: ArtifactKind, script_id: str, revision_id: str) -> list[Any] | None:
+        """Parâmetros estáveis da revisão; None para tipos sem parâmetros."""
+        if kind not in PARAMETERIZED_KINDS or not revision_id:
+            return None
+        context = self.credentials.user_access
+        cached = self.cache.get_value(context, "parametros", script_id, revision_id)
+        if isinstance(cached, list):
+            return cached
+        data = self._json(
+            f"{SCRIPTS_BASE}/scripts/{quote(script_id, safe='')}/revisoes/{quote(revision_id, safe='')}/parametros/complete"
+        )
+        parameters = _stable_parameters(data)
+        try:
+            self.cache.put_value(context, "parametros", script_id, revision_id, parameters)
+        except OSError:
+            pass
+        return parameters
+
+    def history(self, kind: ArtifactKind, script_id: str) -> list[dict[str, Any]]:
+        result: list[dict[str, Any]] = []
+        offset = 0
+        seen_offsets: set[int] = set()
+        while True:
+            if offset in seen_offsets:
+                raise StudioApiError("Loop detectado durante a paginação do histórico.")
+            seen_offsets.add(offset)
+            data = self._json(
+                f"{EXTENSIONS_BASE}/revisao/{self._extension_type(kind)}",
+                params={
+                    "filter": f"id = '{script_id}'",
+                    "sort": "criadoEm desc",
+                    "offset": str(offset),
+                    "limit": "20",
+                },
+            )
+            if not isinstance(data, dict) or not isinstance(data.get("content"), list):
+                raise StudioApiError("Formato inesperado no histórico de revisões.")
+            content = data["content"]
+            for item in content:
+                if not isinstance(item, dict):
+                    continue
+                reference = item.get("referencia")
+                if not isinstance(reference, dict):
+                    reference = {}
+                result.append(
+                    {
+                        "versao": reference.get("versao"),
+                        "revisao": str(reference.get("revisao") or ""),
+                        "criadoEm": item.get("criadoEm"),
+                        "criadoPor": item.get("criadoPor"),
+                    }
+                )
+            if not data.get("hasNext") or not content:
+                return result
+            offset += len(content)
+
+    def fetch_revision_parameters(self, kind: ArtifactKind, script_id: str, revision_id: str) -> list[Any] | None:
+        return self.parameters(kind, script_id, revision_id)
+
+    @staticmethod
+    def _optional(loader: Any) -> Any:
+        """Informações complementares não impedem a sincronização do código-fonte."""
+        try:
+            return loader()
+        except SessionExpiredError:
+            raise
+        except StudioApiError:
+            return None
+
+    def fetch_artifact_details(self, artifact: RemoteArtifact) -> RemoteArtifact:
+        """Completa o artefato com metadados, parâmetros e histórico; o indisponível fica None."""
+        kind, script_id = artifact.kind, artifact.script_id
+        return replace(
+            artifact,
+            metadata=self._optional(lambda: artifact_metadata(kind, self._detail(kind, script_id))),
+            parameters=self._optional(lambda: self.parameters(kind, script_id, artifact.revision_id)),
+            history=self._optional(lambda: self.history(kind, script_id)),
+        )
+
+    def draft_parameters(self, draft_id: str) -> list[Any]:
+        """Parâmetros completos do rascunho, com ids, layout e configuração dinâmica."""
+        data = self._json(f"{SCRIPTS_BASE}/rascunhos/{quote(str(draft_id), safe='')}/parametros/complete")
+        parameters = data.get("parametros") if isinstance(data, dict) else None
+        if not isinstance(parameters, list):
+            raise StudioApiError("Formato inesperado nos parâmetros do rascunho.")
+        return parameters
+
+    def save_draft_parameter(self, draft_id: str, parameter_id: str | None, body: dict[str, Any]) -> dict[str, Any]:
+        """Cria (sem id) ou altera um parâmetro do rascunho, como o editor oficial."""
+        url = f"{SCRIPTS_BASE}/rascunhos/{quote(str(draft_id), safe='')}/parametros"
+        headers = {"Content-Type": "application/json"}
+        if parameter_id is None:
+            response = self._write("POST", url, json=body, headers=headers)
+        else:
+            response = self._write("PUT", f"{url}/{quote(str(parameter_id), safe='')}", json=body, headers=headers)
+        return self._draft_json(response, "salvar o parâmetro")
+
+    def delete_draft_parameter(self, draft_id: str, parameter_id: str) -> None:
+        self._write(
+            "DELETE",
+            f"{SCRIPTS_BASE}/rascunhos/{quote(str(draft_id), safe='')}/parametros/{quote(str(parameter_id), safe='')}",
+        )

@@ -15,7 +15,7 @@ class ArtifactKind(str, Enum):
     @property
     def directory(self) -> str:
         return {
-            ArtifactKind.JOB: "",
+            ArtifactKind.JOB: "Scripts",
             ArtifactKind.COMPONENT: "Componentes",
             ArtifactKind.CRITIQUE: "Criticas",
             ArtifactKind.DYNAMIC_SOURCE: "FontesDinamicas",
@@ -31,6 +31,11 @@ class ArtifactKind(str, Enum):
             ArtifactKind.DYNAMIC_SOURCE: "Fonte dinâmica",
             ArtifactKind.REPORT: "Relatório",
         }[self]
+
+    @property
+    def source_filename(self) -> str:
+        """Nome do arquivo de código dentro da pasta do artefato."""
+        return "relatorio.jrxml" if self is ArtifactKind.REPORT else "codigo.groovy"
 
     @property
     def extension(self) -> str:
@@ -75,11 +80,17 @@ class AccessOption:
 
 @dataclass(frozen=True)
 class RemoteArtifact:
+    """Artefato remoto; metadata, parameters e history None indicam informação indisponível,
+    e o arquivo correspondente não é gravado."""
+
     kind: ArtifactKind
     title: str
     script_id: str
     revision_id: str
     source_code: str
+    metadata: dict | None = None
+    parameters: list | None = None
+    history: list | None = None
 
 
 @dataclass(frozen=True)
@@ -89,6 +100,14 @@ class SyncChange:
     path: Path | None
     message: str = ""
     directory_changes: tuple[str, ...] = ()
+    # Renomeações e migrações do próprio artefato, aplicadas antes da escrita: (origem, destino).
+    moves: tuple[tuple[Path, Path], ...] = ()
+    # Arquivos cujo conteúdo será gravado: (caminho, texto).
+    writes: tuple[tuple[Path, str], ...] = ()
     # Código local no momento da análise (só em itens ENVIAR); o envio confere que não mudou.
     local_source: str | None = None
+    # O código é enviado quando alterado só localmente (senão vai o publicado).
+    push_source: bool = True
+    # parametros.json lido na análise, quando os parâmetros mudaram só localmente.
+    local_parameters: list | None = None
 
