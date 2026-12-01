@@ -1,6 +1,6 @@
 # Studio Sync
 
-Ferramenta local para comparar e sincronizar scripts, componentes, críticas, fontes dinâmicas e relatórios do Studio Extensões com uma pasta do computador.
+Ferramenta local para comparar, baixar e publicar scripts, componentes, críticas, fontes dinâmicas e relatórios do Studio Extensões com uma pasta do computador.
 
 ## Requisitos
 
@@ -88,13 +88,59 @@ O Studio Sync funciona somente enquanto estiver aberto.
 2. Na primeira execução, inicie pelo terminal; nas seguintes, use o atalho disponível.
 3. Entre no Studio Extensões e conclua o MFA.
 4. Selecione a entidade e o sistema. Entidades nas quais sua conta possui acesso ao Orquestrador são identificadas pela tag **Orquestrador**.
-5. Escolha a pasta local e os tipos de artefato.
-6. Analise as diferenças.
-7. Selecione os arquivos desejados e confirme a sincronização.
+5. Escolha a pasta local e os tipos de artefato. Entidade, sistema, pasta e tipos ficam lembrados para a próxima vez.
+6. Se quiser, use **Filtros** para escolher quais artefatos buscar (veja abaixo).
+7. Analise as diferenças.
+8. Selecione os itens desejados e use **↓ Baixar do Studio** ou **↑ Publicar no Studio**, confirmando em seguida.
 
-A análise é apenas uma prévia. Nenhum arquivo é alterado antes da confirmação.
+A análise é apenas uma prévia. Nenhum arquivo é alterado e nada é publicado antes da confirmação.
 
 Depois de sincronizar, é possível voltar e selecionar outra entidade, sistema ou pasta.
+
+### Situações na lista
+
+| Situação | Significado | Ação |
+| --- | --- | --- |
+| **Criar** | O artefato ainda não existe na pasta local. | ↓ Baixar |
+| **Atualizar** | O Studio tem uma versão mais nova que a da pasta. | ↓ Baixar |
+| **Local** | O código mudou só na pasta local, sobre a revisão atual do Studio. | ↑ Publicar |
+| **Conflito** | O código mudou nos dois lados, ou a revisão de origem não está disponível para comparar. | Resolver manualmente |
+| **Inalterado** | Igual nos dois lados. | — |
+
+Para saber quem alterou, a ferramenta compara a pasta e o Studio com a revisão em que a pasta foi sincronizada pela última vez, registrada em `.studio-sync/revisoes.json` (veja abaixo). Artefatos que nunca passaram por uma sincronização não têm essa base: se diferirem do Studio, aparecem como **Atualizar**, e o download sobrescreve a versão local. Confira antes, ou use **Desfazer última sincronização**. A base é registrada na primeira sincronização depois da análise.
+
+## Publicar no Studio
+
+**↑ Publicar no Studio** envia o código dos itens **Local** como uma nova versão, pelo mesmo caminho do editor oficial: abre o seu rascunho pessoal, grava o código e publica.
+
+- Antes de publicar, a ferramenta confere de novo o arquivo local e a revisão atual do Studio. Se algum mudou depois da análise, o item é bloqueado e a análise precisa ser refeita.
+- Se você já tem um rascunho com outro conteúdo no Studio para o artefato, a ferramenta pergunta antes de substituí-lo. Um rascunho criado sobre outra revisão bloqueia o envio.
+- Se o Studio recusar a publicação (por exemplo, erro de compilação), o rascunho é descartado, o motivo é exibido e o arquivo local não é alterado.
+- Depois de publicar, a nova versão passa a ser a base da pasta. Em relatórios, se o Studio reformatar o JRXML, o arquivo local recebe a versão publicada.
+- **Somente o código é publicado.** Os parâmetros continuam como estão no Studio.
+- **Publicações não podem ser desfeitas por esta ferramenta.** **Desfazer última sincronização** só restaura downloads.
+
+## Filtros
+
+O botão **Filtros**, na etapa da pasta, define quais artefatos são buscados e sincronizados. As regras ficam no `.studio-sync.json` da raiz da pasta, então vão para o Git e valem para todos que usam o repositório:
+
+```json
+{
+  "ignorarPalavras": ["[DEV]"],
+  "somentePalavras": [],
+  "ignorarAtributos": [{"chave": "centralExtensoesPadrao", "valor": "Sim"}],
+  "somenteAtributos": []
+}
+```
+
+- **Palavras** são procuradas no nome do artefato, sem diferenciar maiúsculas nem acentos.
+- **Atributos** são os do Studio (`chave` e `valor`). Sem `valor`, a regra vale para qualquer valor; `true` e `false` equivalem a Sim e Não.
+- No mesmo campo vale **qualquer um** dos valores (ou); entre campos diferentes, **todos** precisam valer (e). **Ignorar** prevalece sobre **somente**.
+- Artefatos filtrados não são baixados, comparados nem publicados, e as pastas locais deles não são alteradas. O resultado informa quantos foram ignorados.
+
+## Revisões registradas
+
+A pasta recebe o arquivo `.studio-sync/revisoes.json`, com a revisão do Studio de cada artefato sincronizado (uma linha por artefato, ordenada). Versione-o junto com os arquivos: quem atualizar o repositório recebe o código e a sua base, e a comparação continua correta. O arquivo é gravado e restaurado junto com cada sincronização. Se estiver ilegível, a ferramenta interrompe a operação e pede para corrigi-lo ou removê-lo.
 
 ## Organização dos arquivos
 
@@ -114,12 +160,17 @@ Pastas equivalentes, como `Components` e `Componentes`, são reaproveitadas para
 
 Use **Desfazer última sincronização** para restaurar os arquivos atualizados, remover os arquivos criados e recuperar os nomes e a organização anterior das pastas movimentadas.
 
-Por segurança, a restauração é bloqueada quando algum arquivo ou pasta envolvido foi editado depois da sincronização.
+Por segurança, a restauração é bloqueada quando algum arquivo ou pasta envolvido foi editado depois da sincronização. O índice `.studio-sync/revisoes.json` também é restaurado.
+
+## Segurança da API local
+
+A interface fica em `127.0.0.1` e não tem senha. Por isso a API (`/api/*`) aceita somente chamadas da própria interface: o `Host` precisa ser `127.0.0.1`, `localhost` ou `[::1]`, requisições de outra origem são recusadas e todo `POST` precisa ser `application/json`. Assim, um site aberto no navegador não consegue disparar downloads, publicações ou o desligamento enquanto a ferramenta estiver aberta.
 
 ## Problemas comuns
 
 - **Entidade, sistema ou tag do Orquestrador não aparece:** use **Atualizar acessos**; se continuar ausente, solicite o acesso pelo Betha Admin e entre novamente na ferramenta.
 - **Falha ao autenticar ou consultar:** confira a conexão com a rede corporativa ou VPN.
+- **Sessão expirada:** quando o token vence, a ferramenta o renova sozinha, sem novo login. Se a renovação não for possível, entre novamente.
 - **Verificação de versão indisponível:** a ferramenta abrirá a versão local; confira a internet, o Git e se o repositório possui alterações locais.
 - **Primeira abertura não conclui:** confirme que o Python 3.10+ está instalado e tente novamente com acesso à internet.
 - **Erro `SELF_SIGNED_CERT_IN_CHAIN` na primeira abertura:** atualize a ferramenta e execute novamente `python3 iniciar.py`. O inicializador reutiliza os certificados confiáveis instalados no sistema; se o erro continuar, solicite à TI a instalação do certificado raiz da rede corporativa no computador.

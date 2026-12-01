@@ -14,10 +14,12 @@ from typing import Any
 
 from .api import SessionExpiredError, StudioApi
 from .auth import authenticate_interactively
+from . import filters as filters_module
 from .backup import BackupStore
+from . import local_guard, preferences
 from .instance import clear_running_instance, register_running_instance, running_instance_url
 from .models import AccessOption, ArtifactKind, ChangeKind, SyncChange
-from .sync import Synchronizer
+from .sync import PushResult, Synchronizer
 
 STATIC = Path(__file__).with_name("static")
 ORCHESTRATOR_SYSTEM_IDS = {"103"}
@@ -48,6 +50,8 @@ class AppState:
         self.changes: list[SyncChange | None] = []
         self.duplicate_names: set[str] = set()
         self.root: Path | None = None
+        self.ignored_by_filters = 0
+        self.preferences: dict[str, Any] = {}
         self.last_backup_id = ""
         self.cancel_event = threading.Event()
 
@@ -90,6 +94,7 @@ class AppState:
             self.changes = []
             self.duplicate_names = set()
             self.root = None
+            self.ignored_by_filters = 0
             self.last_backup_id = ""
             self.cancel_event.set()
             return True
@@ -137,7 +142,12 @@ class AppState:
                 "status": self.status,
                 "busy": self.busy,
                 "authenticated": self.api is not None,
-                "preferredEntity": self.preferred_entity_id,
+                "preferredEntity": (
+                    self.preferences.get("entity")
+                    if any(item.entity_id == self.preferences.get("entity") for item in self.accesses)
+                    else self.preferred_entity_id
+                ),
+                "preferredSystem": self.preferences.get("system", ""),
                 "user": self.user,
                 "accesses": [
                     {"label": item.label, "system": item.system_name} for item in self.accesses
@@ -145,6 +155,7 @@ class AppState:
                 "entities": sorted(entities.values(), key=lambda item: item["label"].casefold()),
                 "counts": counts,
                 "canUndo": bool(self.last_backup_id and self.root),
+                "ignoredByFilters": self.ignored_by_filters,
                 "versionStatus": os.environ.get("STUDIO_SYNC_VERSION_STATUS", "local"),
             }
 
@@ -167,13 +178,33 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
+    def rejected(self, method: str) -> bool:
+        """Recusa requisições que não vieram da própria interface; True se já respondeu."""
+        rejection = local_guard.check(
+            method,
+            self.headers.get("Host"),
+            self.headers.get("Origin"),
+            self.headers.get("Sec-Fetch-Site"),
+            self.headers.get("Content-Type"),
+        )
+        if rejection is None:
+            return False
+        status, message = rejection
+        self.send_json({"error": message}, status)
+        return True
+
     def read_json(self) -> dict[str, Any]:
         length = int(self.headers.get("Content-Length", "0"))
         return json.loads(self.rfile.read(length) or b"{}")
 
     def do_GET(self) -> None:
+        if self.rejected("GET"):
+            return
         if self.path == "/api/state":
             self.send_json(STATE.public())
+            return
+        if self.path == "/api/preferences":
+            self.send_json(STATE.preferences)
             return
         if self.path == "/api/changes":
             rows = []
@@ -188,7 +219,9 @@ class Handler(BaseHTTPRequestHandler):
                     "path": str(change.path) if change and change.path else "",
                     "message": change.message if change else "O conteúdo será carregado ao abrir esta página.",
                     "directoryChanges": list(change.directory_changes) if change else [],
-                    "actionable": bool(change and change.status in (ChangeKind.CREATE, ChangeKind.UPDATE)),
+                    "actionable": bool(
+                        change and change.status in (ChangeKind.CREATE, ChangeKind.UPDATE, ChangeKind.PUSH)
+                    ),
                     "loaded": change is not None,
                 })
             self.send_json(rows)
@@ -209,6 +242,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(content)
 
     def do_POST(self) -> None:
+        if self.rejected("POST"):
+            return
         try:
             if self.path == "/api/authenticate":
                 self.authenticate()
@@ -216,6 +251,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.refresh_accesses()
             elif self.path == "/api/folders":
                 self.list_folders()
+            elif self.path == "/api/preferences":
+                self.save_preferences()
+            elif self.path == "/api/filters":
+                self.load_filters()
+            elif self.path == "/api/saveFilters":
+                self.save_filters()
             elif self.path == "/api/systems":
                 self.load_systems()
             elif self.path == "/api/analyze":
@@ -224,6 +265,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.load_page()
             elif self.path == "/api/apply":
                 self.apply_changes()
+            elif self.path == "/api/push":
+                self.push_changes()
             elif self.path == "/api/undo":
                 self.undo_changes()
             elif self.path == "/api/cancel":
@@ -257,6 +300,8 @@ class Handler(BaseHTTPRequestHandler):
         STATE.ensure_not_cancelled()
         api = StudioApi(credentials)
         user = api.current_user()
+        # Garante o client_id logo após o login, enquanto o token ainda é válido.
+        api.prepare_token_refresh()
         STATE.ensure_not_cancelled()
         accesses = api.list_accesses()
         STATE.ensure_not_cancelled()
@@ -319,6 +364,34 @@ class Handler(BaseHTTPRequestHandler):
         entity_count = len({item.entity_id for item in accesses})
         STATE.update(f"Acessos atualizados. {entity_count} entidade(s) disponível(is).", False)
         self.send_json(STATE.public())
+
+    def save_preferences(self) -> None:
+        STATE.preferences = preferences.save(self.read_json())
+        self.send_json(STATE.preferences)
+
+    @staticmethod
+    def _filters_root(body: dict[str, Any]) -> Path:
+        folder = str(body.get("folder") or "").strip()
+        if not folder:
+            raise ValueError("Escolha a pasta local antes de configurar os filtros.")
+        root = Path(folder).expanduser()
+        if not root.is_dir():
+            raise ValueError("Selecione uma pasta local válida.")
+        return root
+
+    def load_filters(self) -> None:
+        current = filters_module.load(self._filters_root(self.read_json()))
+        self.send_json({"filters": current.to_json(), "active": current.active_rules})
+
+    def save_filters(self) -> None:
+        body = self.read_json()
+        root = self._filters_root(body)
+        data = body.get("filters")
+        if not isinstance(data, dict):
+            raise ValueError("Informe os filtros.")
+        current = filters_module.Filters.from_json(data)
+        filters_module.save(root, current)
+        self.send_json({"filters": current.to_json(), "active": current.active_rules})
 
     def list_folders(self) -> None:
         body = self.read_json()
@@ -411,16 +484,22 @@ class Handler(BaseHTTPRequestHandler):
         STATE.ensure_not_cancelled()
         STATE.root = root
         STATE.last_backup_id = BackupStore().latest_applied(root)
+        # Lido antes da listagem: um arquivo inválido interrompe a análise sem consultar o Studio.
+        active_filters = filters_module.load(root)
         STATE.api.cache_hits = 0
         STATE.api.cache_misses = 0
         summaries: list[tuple[ArtifactKind, dict[str, Any]]] = []
         synchronizer = Synchronizer(STATE.api, root)
         names: list[str] = []
+        ignored = 0
         STATE.update("Carregando a lista de scripts...", True)
         for kind in kinds:
             STATE.ensure_not_cancelled()
             kind_summaries = STATE.api.list_artifact_summaries(kind)
+            total = len(kind_summaries)
             STATE.ensure_not_cancelled()
+            kind_summaries = [item for item in kind_summaries if active_filters.accepts(item)]
+            ignored += total - len(kind_summaries)
             summaries.extend((kind, summary) for summary in kind_summaries)
             for summary in kind_summaries:
                 title = str(summary.get("titulo") or summary.get("title") or summary.get("nome") or "")
@@ -429,10 +508,12 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError:
                     pass
         STATE.summaries = summaries
+        STATE.ignored_by_filters = ignored
         STATE.changes = [None] * len(summaries)
         STATE.duplicate_names = {name for name, count in Counter(names).items() if count > 1}
+        filtered = f" {ignored} ignorado(s) pelos filtros." if ignored else ""
         STATE.update(
-            f"Lista carregada: {len(summaries)} item(ns). Abra uma página para analisar seu conteúdo.",
+            f"Lista carregada: {len(summaries)} item(ns).{filtered} Abra uma página para analisar seu conteúdo.",
             False,
         )
         self.send_json(STATE.public())
@@ -507,10 +588,15 @@ class Handler(BaseHTTPRequestHandler):
         }
         STATE.update("Gravando arquivos com segurança...", True)
         synchronizer = Synchronizer(STATE.api, STATE.root)
+        # Itens já iguais ao Studio ganham a revisão atual como base das próximas comparações.
         count = synchronizer.apply(
             selected,
             cancelled=STATE.cancelled,
             require_directory_preview=True,
+            adopt=[
+                change for change in STATE.changes
+                if change is not None and change.status is ChangeKind.UNCHANGED and change.artifact is not None
+            ],
         )
         STATE.last_backup_id = synchronizer.last_backup_id
         for index in applied_indexes:
@@ -524,6 +610,82 @@ class Handler(BaseHTTPRequestHandler):
             "updated": sum(item["action"] == ChangeKind.UPDATE.value for item in details),
             "items": details,
             "remaining": len(STATE.changes),
+        })
+
+    @staticmethod
+    def _indexes(value: Any) -> set[int]:
+        if not isinstance(value, list):
+            return set()
+        return {
+            int(item) for item in value
+            if (isinstance(item, int) and not isinstance(item, bool)) or (isinstance(item, str) and item.isdigit())
+        }
+
+    def push_changes(self) -> None:
+        STATE.begin_operation()
+        if STATE.api is None or STATE.root is None or not STATE.changes:
+            raise ValueError("Execute a análise antes de enviar.")
+        body = self.read_json()
+        if not isinstance(body.get("changes"), list):
+            raise ValueError("Selecione ao menos um item para enviar.")
+        requested = self._indexes(body.get("changes"))
+        overwrite = self._indexes(body.get("overwrite"))
+        selected = [
+            (index, change)
+            for index, change in enumerate(STATE.changes)
+            if index in requested and change is not None and change.status is ChangeKind.PUSH
+        ]
+        if not selected:
+            raise ValueError("Selecione ao menos um item alterado localmente para enviar.")
+        allowed = {
+            change.artifact.script_id
+            for index, change in selected
+            if index in overwrite and change.artifact is not None
+        }
+        STATE.update("Publicando no Studio...", True)
+        results = Synchronizer(STATE.api, STATE.root).push(
+            [change for _index, change in selected], allowed, STATE.cancelled
+        )
+        by_change = {id(result.change): result for result in results}
+        items: list[dict[str, Any]] = []
+        for index, change in selected:
+            result = by_change.get(id(change))
+            if result is None or change.artifact is None:
+                continue
+            if result.outcome == PushResult.PUBLISHED:
+                if result.new_revision and change.path is not None:
+                    # A pasta já foi alinhada à nova versão: o item volta a ficar inalterado.
+                    try:
+                        source = change.path.read_text(encoding="utf-8")
+                    except (OSError, UnicodeError):
+                        source = None
+                else:
+                    source = None
+                if source is not None:
+                    STATE.changes[index] = replace(
+                        change,
+                        status=ChangeKind.UNCHANGED,
+                        message=result.message,
+                        artifact=replace(change.artifact, revision_id=result.new_revision, source_code=source),
+                        local_source=None,
+                    )
+                else:
+                    STATE.changes[index] = None  # será analisado de novo ao abrir a página
+            items.append({
+                "index": index,
+                "title": change.artifact.title,
+                "kind": change.artifact.kind.value,
+                "outcome": result.outcome,
+                "message": result.message,
+            })
+        published = sum(item["outcome"] == PushResult.PUBLISHED for item in items)
+        STATE.update(f"Publicação concluída: {published} de {len(items)} item(ns) publicado(s).", False)
+        self.send_json({
+            "published": published,
+            "blocked": sum(item["outcome"] == PushResult.BLOCKED for item in items),
+            "needsConfirmation": sum(item["outcome"] == PushResult.NEEDS_CONFIRMATION for item in items),
+            "errors": sum(item["outcome"] == PushResult.ERROR for item in items),
+            "items": items,
         })
 
     def undo_changes(self) -> None:
@@ -542,6 +704,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def run() -> None:
+    STATE.preferences = preferences.load()
     existing = running_instance_url()
     if existing:
         webbrowser.open(existing)

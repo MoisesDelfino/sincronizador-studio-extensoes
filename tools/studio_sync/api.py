@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+import threading
 import time
 from dataclasses import replace
 from collections.abc import Iterable
@@ -19,12 +20,18 @@ AUTH_BASE = "https://plataforma-autorizacoes.betha.cloud/user-accounts/v0.1/api"
 EXTENSIONS_BASE = "https://plataforma-extensoes.betha.cloud/api"
 SCRIPTS_BASE = "https://plataforma-scripts.betha.cloud/scripts/v1/api"
 REPORTS_BASE = "https://plataforma-relatorios.betha.cloud/relatorios/v1/api"
+OAUTH_BASE = "https://plataforma-oauth.betha.cloud/auth/oauth2"
 ORIGIN = "https://scripts.plataforma.betha.cloud"
+DEFAULT_REDIRECT_URI = f"{ORIGIN}/auth-callback.html"
 REPORTS_ORIGIN = "https://relatorios.plataforma.betha.cloud"
 
 
 class StudioApiError(RuntimeError):
     pass
+
+
+class PublishError(StudioApiError):
+    """O Studio recusou a publicação, por exemplo por erro de compilação."""
 
 
 class SessionExpiredError(StudioApiError):
@@ -99,6 +106,16 @@ def _is_flexibilized(summary: dict[str, Any]) -> bool:
             if not values or any(_has_value(value) for value in values):
                 return True
     return False
+
+
+_JSONP = re.compile(r"[\w$.]*\((.*)\)\s*;?", re.DOTALL)
+
+
+def _jsonp_payload(text: str) -> Any:
+    """Remove somente o embrulho JSONP `callback(...)` da resposta do OAuth."""
+    body = text.strip()
+    match = _JSONP.fullmatch(body)
+    return json.loads(match.group(1) if match else body)
 
 
 def _context_ids(value: Any) -> tuple[Any, Any]:
@@ -208,6 +225,10 @@ class StudioApi:
         self.cache = cache or ArtifactCache()
         self.cache_hits = 0
         self.cache_misses = 0
+        self.token_refreshes = 0
+        # Espera entre tentativas; os testes a zeram.
+        self.retry_delay = 0.5
+        self._refresh_lock = threading.Lock()
         self.session = session or requests.Session()
         self.session.headers.update(
             {
@@ -219,18 +240,95 @@ class StudioApi:
             }
         )
 
+    # ---------------------------------------------------------------- renovação do token
+
+    def can_refresh_token(self) -> bool:
+        return bool(self.credentials.client_id)
+
+    def _discover_client_id(self) -> str:
+        """Consulta o tokeninfo quando o login não expôs o client_id do Studio."""
+        try:
+            response = self.session.get(
+                f"{OAUTH_BASE}/tokeninfo",
+                params={"access_token": self.credentials.access_token},
+                headers={"Authorization": None, "user-access": None},
+                timeout=min(self.timeout, 10),
+            )
+            data = response.json() if response.status_code == 200 else {}
+            return str(_nested_first(data, "client_id", "clientId") or "")
+        except Exception:
+            # A descoberta é opcional; sem ela, a sessão expira como antes.
+            return ""
+
+    def prepare_token_refresh(self) -> bool:
+        """Garante o client_id logo após o login, enquanto o token ainda é válido."""
+        if not self.credentials.client_id:
+            client_id = self._discover_client_id()
+            if client_id:
+                self.credentials = replace(self.credentials, client_id=client_id)
+        return self.can_refresh_token()
+
+    def refresh_access_token(self, previous_token: str) -> bool:
+        """Renova o token silenciosamente, como o frontend oficial do Studio.
+
+        O lock garante uma única renovação quando várias requisições recebem 401 juntas."""
+        with self._refresh_lock:
+            if self.credentials.access_token != previous_token:
+                return True
+            client_id = self.credentials.client_id or self._discover_client_id()
+            if not client_id:
+                return False
+            try:
+                response = self.session.get(
+                    f"{OAUTH_BASE}/authorize",
+                    params={
+                        "client_id": client_id,
+                        "response_type": "token",
+                        "redirect_uri": self.credentials.redirect_uri or DEFAULT_REDIRECT_URI,
+                        "silent": "true",
+                        "callback": "",
+                        "bth_ignore_origin": "true",
+                        "previous_access_token": previous_token,
+                    },
+                    headers={"Authorization": None, "user-access": None},
+                    timeout=self.timeout,
+                )
+                if response.status_code != 200:
+                    return False
+                data = _jsonp_payload(response.text)
+            except (requests.RequestException, ValueError):
+                return False
+            token = _first(data, "accessToken", "access_token") if isinstance(data, dict) else None
+            if not isinstance(token, str) or not token.strip():
+                return False
+            token = token.strip()
+            self.credentials = replace(self.credentials, access_token=token, client_id=client_id)
+            self.session.headers["Authorization"] = f"Bearer {token}"
+            self.token_refreshes += 1
+            return True
+
+    def _authorized(self, call: Any) -> requests.Response:
+        """Executa a requisição renovando o token uma vez quando ele expirar."""
+        token = self.credentials.access_token
+        response = call()
+        if response.status_code == 401 and self.can_refresh_token() and self.refresh_access_token(token):
+            response = call()
+        if response.status_code in (401, 403):
+            raise SessionExpiredError("Sessão expirada ou acesso não autorizado.", self)
+        return response
+
     def _get(self, url: str, **kwargs: Any) -> requests.Response:
         attempts = int(kwargs.pop("_attempts", 4))
         request_timeout = float(kwargs.pop("_timeout", self.timeout))
         last_error: Exception | None = None
         for attempt in range(attempts):
             try:
-                response = self.session.get(url, timeout=request_timeout, **kwargs)
-                if response.status_code in (401, 403):
-                    raise SessionExpiredError("Sessão expirada ou acesso não autorizado.", self)
+                response = self._authorized(
+                    lambda: self.session.get(url, timeout=request_timeout, **kwargs)
+                )
                 if response.status_code == 429 or response.status_code >= 500:
                     if attempt < attempts - 1:
-                        time.sleep(0.5 * (2**attempt))
+                        time.sleep(self.retry_delay * (2**attempt))
                         continue
                 response.raise_for_status()
                 return response
@@ -239,7 +337,7 @@ class StudioApi:
             except requests.RequestException as exc:
                 last_error = exc
                 if attempt < attempts - 1:
-                    time.sleep(0.5 * (2**attempt))
+                    time.sleep(self.retry_delay * (2**attempt))
                     continue
         raise StudioApiError(f"Falha ao consultar {url}: {last_error}")
 
@@ -250,11 +348,185 @@ class StudioApi:
         except (ValueError, json.JSONDecodeError) as exc:
             raise StudioApiError(f"Resposta JSON inválida recebida de {url}") from exc
 
+    @staticmethod
+    def _rejection_message(response: requests.Response) -> str:
+        try:
+            data = response.json()
+        except ValueError:
+            data = None
+        messages: list[str] = []
+        for item in _walk_dicts(data):
+            text = _first(item, "message", "mensagem", "descricao")
+            if isinstance(text, str) and text.strip() and text.strip() not in messages:
+                messages.append(text.strip())
+        if messages:
+            return "; ".join(messages[:5])
+        return response.text.strip()[:300] or f"HTTP {response.status_code}"
+
+    def _write(self, method: str, url: str, *, report: bool = False, **kwargs: Any) -> requests.Response:
+        """Escrita sem novas tentativas; recusas de validação (400, 409 e 422) viram PublishError."""
+        headers = dict(kwargs.pop("headers", {}))
+        if report:
+            headers.update({"Origin": REPORTS_ORIGIN, "Referer": f"{REPORTS_ORIGIN}/"})
+        try:
+            response = self._authorized(
+                lambda: self.session.request(method, url, headers=headers, timeout=self.timeout, **kwargs)
+            )
+        except requests.RequestException as exc:
+            raise StudioApiError(f"Falha ao consultar {url}: {exc}") from exc
+        if response.status_code in (400, 409, 422):
+            raise PublishError(self._rejection_message(response))
+        try:
+            response.raise_for_status()
+        except requests.RequestException as exc:
+            raise StudioApiError(f"Falha ao consultar {url}: {exc}") from exc
+        return response
+
+    @staticmethod
+    def _draft_json(response: requests.Response, action: str) -> dict[str, Any]:
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise StudioApiError(f"Resposta inválida ao {action}.") from exc
+        if not isinstance(data, dict):
+            raise StudioApiError(f"Formato inesperado ao {action}.")
+        return data
+
+    @staticmethod
+    def _report_component(draft: dict[str, Any]) -> str:
+        component = draft.get("componentePrincipal")
+        return str(component.get("id") or "") if isinstance(component, dict) else ""
+
+    @staticmethod
+    def _extension_type(kind: ArtifactKind) -> str:
+        return "RELATORIO" if kind is ArtifactKind.REPORT else "SCRIPT"
+
+    def current_revision(self, kind: ArtifactKind, script_id: str) -> str:
+        """Revisão publicada agora, sem cache, para validar um envio."""
+        detail = self._json(f"{EXTENSIONS_BASE}/extensao/{self._extension_type(kind)}/{quote(script_id, safe='')}")
+        if not isinstance(detail, dict):
+            raise StudioApiError("Formato inesperado no detalhe da extensão.")
+        return self._reference(detail)[1]
+
+    def download_report(self, report_id: str, title: str = "") -> str:
+        """JRXML do componente principal na revisão publicada agora."""
+        response = self._post(
+            f"{REPORTS_BASE}/relatorios/{quote(report_id, safe='')}/download",
+            json=[],
+            headers={"Origin": REPORTS_ORIGIN, "Referer": f"{REPORTS_ORIGIN}/"},
+        )
+        return self._jrxml(response, title or report_id)
+
+    @staticmethod
+    def _jrxml(response: requests.Response, title: str) -> str:
+        try:
+            source = response.content.decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise StudioApiError(f"O JRXML de '{title}' não está codificado em UTF-8.") from exc
+        if not source.lstrip().startswith("<?xml"):
+            raise StudioApiError(f"O download de '{title}' não contém um JRXML válido.")
+        return source
+
+    def open_draft(self, kind: ArtifactKind, artifact_id: str) -> dict[str, Any]:
+        """Abre o rascunho pessoal do artefato, criando-o quando ainda não existe."""
+        artifact = quote(artifact_id, safe="")
+        if kind is ArtifactKind.REPORT:
+            # 201 quando cria; 200 devolve o rascunho que já existia.
+            response = self._write(
+                "POST", f"{REPORTS_BASE}/relatorios/{artifact}/rascunhos", report=True,
+                data=b"{}", headers={"Content-Type": "application/json"},
+            )
+        else:
+            response = self._write(
+                "POST", f"{SCRIPTS_BASE}/scripts/{artifact}/acoes/rascunho",
+                data=b"{}", headers={"Content-Type": "application/json"},
+            )
+        draft = self._draft_json(response, "abrir o rascunho")
+        if not draft.get("id"):
+            raise StudioApiError("O Studio não retornou o rascunho do artefato.")
+        if kind is ArtifactKind.REPORT and not self._report_component(draft):
+            raise StudioApiError("O rascunho do relatório não informa o componente principal.")
+        return draft
+
+    def draft_source(self, kind: ArtifactKind, draft: dict[str, Any]) -> str | None:
+        """Código atual do rascunho; None quando ele ainda não foi alterado."""
+        if kind is not ArtifactKind.REPORT:
+            source = draft.get("codigoFonte")
+            return None if source is None else str(source)
+        if not draft.get("atualizacaoDefinicao"):
+            return None
+        response = self._write(
+            "POST",
+            f"{REPORTS_BASE}/rascunhos/{quote(str(draft['id']), safe='')}/componentes/"
+            f"{quote(self._report_component(draft), safe='')}/download",
+            report=True, data=b"[]", headers={"Content-Type": "application/json"},
+        )
+        return self._jrxml(response, "rascunho")
+
+    def save_draft_source(self, kind: ArtifactKind, draft: dict[str, Any], source: str) -> str | None:
+        """Grava o código no rascunho; a nova versão só existe após publish_draft.
+
+        Devolve o código confirmado pelo Studio, ou None quando a resposta não o inclui."""
+        draft_id = quote(str(draft["id"]), safe="")
+        if kind is ArtifactKind.REPORT:
+            # O editor envia o JRXML como arquivo multipart no campo "report" do componente principal.
+            self._write(
+                "POST",
+                f"{REPORTS_BASE}/rascunhos/{draft_id}/componentes/"
+                f"{quote(self._report_component(draft), safe='')}/acoes/atualizar-definicao",
+                report=True,
+                files={"report": ("relatorio.jrxml", source.encode("utf-8"), "application/octet-stream")},
+            )
+            return None
+        # O editor oficial envia o código puro com este Content-Type, sem serializar em JSON.
+        response = self._write(
+            "PUT", f"{SCRIPTS_BASE}/rascunhos/{draft_id}/fonte",
+            data=source.encode("utf-8"), headers={"Content-Type": "application/json;charset=UTF-8"},
+        )
+        saved = self._draft_json(response, "salvar o rascunho").get("codigoFonte")
+        return saved if isinstance(saved, str) else None
+
+    def publish_draft(self, kind: ArtifactKind, draft_id: str) -> dict[str, Any]:
+        """Publica o rascunho como nova versão do artefato."""
+        draft = quote(draft_id, safe="")
+        if kind is ArtifactKind.REPORT:
+            # Inconsistências no relatório chegam como HTTP 400.
+            response = self._write(
+                "POST", f"{REPORTS_BASE}/rascunhos/{draft}/acoes/publicar", report=True,
+                data=b"{}", headers={"Content-Type": "application/json"},
+            )
+            return self._draft_json(response, "publicar o relatório")
+        response = self._write(
+            "POST", f"{SCRIPTS_BASE}/rascunhos/{draft}/acoes/publicar",
+            data=b"{}", headers={"Content-Type": "application/json"},
+        )
+        data = self._draft_json(response, "publicar o script")
+        # Erros de compilação chegam com HTTP 200 e error=true.
+        if data.get("error"):
+            details: list[str] = []
+            for item in data.get("errors") or []:
+                if not isinstance(item, dict):
+                    continue
+                if item.get("lineNumber"):
+                    details.append(
+                        f"linha {item['lineNumber']}, coluna {item.get('columnNumber')}: {item.get('message')}"
+                    )
+                else:
+                    details.append(str(item.get("message")))
+            summary = data.get("consoleText") or "O Studio recusou a publicação."
+            raise PublishError(f"{summary} {'; '.join(details)}".strip())
+        return data
+
+    def discard_draft(self, kind: ArtifactKind, draft_id: str) -> None:
+        draft = quote(draft_id, safe="")
+        if kind is ArtifactKind.REPORT:
+            self._write("DELETE", f"{REPORTS_BASE}/rascunhos/{draft}", report=True)
+        else:
+            self._write("DELETE", f"{SCRIPTS_BASE}/rascunhos/{draft}")
+
     def _post(self, url: str, **kwargs: Any) -> requests.Response:
         try:
-            response = self.session.post(url, timeout=self.timeout, **kwargs)
-            if response.status_code in (401, 403):
-                raise SessionExpiredError("Sessão expirada ou acesso não autorizado.", self)
+            response = self._authorized(lambda: self.session.post(url, timeout=self.timeout, **kwargs))
             response.raise_for_status()
             return response
         except StudioApiError:
@@ -601,6 +873,26 @@ class StudioApi:
             script_id = _first(summary, "scriptId", "idScript", "referenciaId")
         return str(script_id or ""), str(revision_id or "")
 
+    def fetch_revision_source(self, kind: ArtifactKind, script_id: str, revision_id: str) -> str | None:
+        """Código de uma revisão específica; None quando não há como obtê-lo (relatórios só
+        têm download da revisão atual)."""
+        context = self.credentials.user_access
+        cached = self.cache.get(context, kind, "", script_id, revision_id)
+        if cached is not None:
+            return cached.source_code
+        if kind is ArtifactKind.REPORT or not revision_id:
+            return None
+        revision = self._json(
+            f"{SCRIPTS_BASE}/scripts/{quote(script_id, safe='')}/revisoes/{quote(revision_id, safe='')}"
+        )
+        if not isinstance(revision, dict) or not isinstance(revision.get("codigoFonte"), str):
+            raise StudioApiError("A revisão de origem não contém codigoFonte.")
+        try:
+            self.cache.put(context, RemoteArtifact(kind, "", script_id, revision_id, revision["codigoFonte"]))
+        except OSError:
+            pass
+        return revision["codigoFonte"]
+
     def fetch_artifact(self, kind: ArtifactKind, summary: dict[str, Any]) -> RemoteArtifact:
         title = _first(summary, "titulo", "title", "nome")
         script_id, revision_id = self._reference(summary)
@@ -620,12 +912,7 @@ class StudioApi:
                 json=[],
                 headers={"Origin": REPORTS_ORIGIN, "Referer": f"{REPORTS_ORIGIN}/"},
             )
-            try:
-                source_code = response.content.decode("utf-8-sig")
-            except UnicodeDecodeError as exc:
-                raise StudioApiError(f"O JRXML de '{title}' não está codificado em UTF-8.") from exc
-            if not source_code.lstrip().startswith("<?xml"):
-                raise StudioApiError(f"O download de '{title}' não contém um JRXML válido.")
+            source_code = self._jrxml(response, str(title))
             artifact = RemoteArtifact(kind, str(title), script_id, revision_id, source_code)
             try:
                 self.cache.put(context, artifact)

@@ -16,6 +16,8 @@ from tools.studio_sync.web import (
     run,
 )
 
+LOCAL_HEADERS = {"Host": "127.0.0.1:8765", "Content-Type": "application/json"}
+
 
 class WebSmokeTests(unittest.TestCase):
     def test_deve_marcar_entidades_com_acesso_ao_orquestrador(self) -> None:
@@ -105,6 +107,7 @@ class WebSmokeTests(unittest.TestCase):
         state.summaries = [Mock()]
         state.changes = [Mock()]
         handler = object.__new__(Handler)
+        handler.headers = LOCAL_HEADERS
         handler.path = "/api/accesses"
         handler.refresh_accesses = Mock(
             side_effect=SessionExpiredError("Sessão expirada ou acesso não autorizado.")
@@ -130,6 +133,7 @@ class WebSmokeTests(unittest.TestCase):
         api = Mock()
         state.api = api
         handler = object.__new__(Handler)
+        handler.headers = LOCAL_HEADERS
         handler.path = "/api/accesses"
         handler.refresh_accesses = Mock(side_effect=ValueError("Falha comum"))
         handler.send_json = Mock()
@@ -152,6 +156,7 @@ class WebSmokeTests(unittest.TestCase):
             [AccessOption("Entidade", "2", "20", "57", "Orquestrador")],
         )[1]
         handler = object.__new__(Handler)
+        handler.headers = LOCAL_HEADERS
         handler.read_json = Mock(return_value={"entity": "2"})
         handler.send_json = Mock()
 
@@ -175,6 +180,7 @@ class WebSmokeTests(unittest.TestCase):
             [AccessOption("Entidade", "2", "20", "57", "Orquestrador")],
         )[1]
         handler = object.__new__(Handler)
+        handler.headers = LOCAL_HEADERS
         handler.read_json = Mock(return_value={"entity": "2"})
 
         # Quando a resposta antiga chega, então é descartada sem encerrar a sessão nova
@@ -189,6 +195,7 @@ class WebSmokeTests(unittest.TestCase):
         state = AppState()
         state.api = Mock()
         handler = object.__new__(Handler)
+        handler.headers = LOCAL_HEADERS
         handler.path = "/api/systems"
         handler.load_systems = Mock(side_effect=StaleOperationError())
         handler.send_json = Mock()
@@ -207,6 +214,7 @@ class WebSmokeTests(unittest.TestCase):
         new_api = Mock()
         state.api = new_api
         handler = object.__new__(Handler)
+        handler.headers = LOCAL_HEADERS
         handler.path = "/api/accesses"
         handler.refresh_accesses = Mock(
             side_effect=SessionExpiredError(
@@ -303,6 +311,7 @@ class WebSmokeTests(unittest.TestCase):
         state.changes = [Mock()]
         state.duplicate_names = {"duplicado"}
         handler = object.__new__(Handler)
+        handler.headers = LOCAL_HEADERS
         handler.send_json = Mock()
 
         with patch("tools.studio_sync.web.STATE", state):

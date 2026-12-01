@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .models import ChangeKind, SyncChange
+from .revisions import DIRECTORY as INDEX_DIRECTORY
 
 
 def default_backup_root() -> Path:
@@ -85,6 +86,7 @@ class BackupStore:
         repository: Path,
         changes: list[SyncChange],
         directory_moves: list[tuple[Path, Path]] | None = None,
+        extra_files: list[tuple[Path, bytes]] | None = None,
     ) -> tuple[str, dict[str, Any]]:
         repository = repository.resolve()
         backup_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:8]
@@ -141,6 +143,27 @@ class BackupStore:
             }
             if change.status is ChangeKind.UPDATE and not entry["directory_covered"]:
                 backup_name = f"{index:06d}.bak"
+                shutil.copy2(target, files / backup_name)
+                entry["backup"] = backup_name
+            entries.append(entry)
+        # Arquivos gravados junto com os artefatos (como o índice de revisões): entram no backup
+        # e no desfazer como qualquer outro.
+        for offset, (extra, content) in enumerate(extra_files or []):
+            target = extra.resolve()
+            try:
+                relative = target.relative_to(repository)
+            except ValueError as exc:
+                raise BackupError(f"Arquivo fora do repositório: {target}") from exc
+            existed = target.is_file()
+            entry = {
+                "path": relative.as_posix(),
+                "action": (ChangeKind.UPDATE if existed else ChangeKind.CREATE).value,
+                "after_sha256": _digest(content),
+                "backup": "",
+                "directory_covered": False,
+            }
+            if existed:
+                backup_name = f"{len(changes) + offset:06d}.bak"
                 shutil.copy2(target, files / backup_name)
                 entry["backup"] = backup_name
             entries.append(entry)
@@ -280,6 +303,8 @@ class BackupStore:
 
         restored = 0
         for entry, target in reversed(resolved):
+            # O índice de revisões é restaurado junto, mas não conta como artefato.
+            counts = not str(entry["path"]).startswith(f"{INDEX_DIRECTORY}/")
             if entry.get("directory_covered"):
                 restored += 1
                 continue
@@ -288,7 +313,7 @@ class BackupStore:
             else:
                 source = directory / "files" / str(entry["backup"])
                 _restore_file(source, target)
-            restored += 1
+            restored += counts
         self._restore_directories(backup_id, manifest, repository)
         manifest["status"] = "undone"
         manifest["undone_at"] = datetime.now(timezone.utc).isoformat()

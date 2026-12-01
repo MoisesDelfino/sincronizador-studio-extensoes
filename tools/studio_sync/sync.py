@@ -4,12 +4,15 @@ import os
 import re
 import shutil
 import tempfile
+import time
 import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from pathlib import Path
 
-from .api import StudioApi, StudioApiError
+from . import revisions
+from .api import PublishError, SessionExpiredError, StudioApi, StudioApiError
 from .backup import BackupStore
 from .models import ArtifactKind, ChangeKind, RemoteArtifact, SyncChange
 
@@ -22,6 +25,23 @@ WINDOWS_RESERVED_NAMES = {
 DIRECTORY_ALIASES = {
     ArtifactKind.COMPONENT: {"Components"},
 }
+
+
+REVISION_POLL_ATTEMPTS = 10
+
+
+@dataclass(frozen=True)
+class PushResult:
+    PUBLISHED = "PUBLICADO"
+    BLOCKED = "BLOQUEADO"
+    NEEDS_CONFIRMATION = "CONFIRMAR"
+    ERROR = "ERRO"
+
+    change: SyncChange
+    outcome: str
+    message: str
+    # Revisão criada pela publicação, quando o Studio já a informou.
+    new_revision: str = ""
 
 
 class Synchronizer:
@@ -217,6 +237,42 @@ class Synchronizer:
         placeholder = RemoteArtifact(kind, title, "", "", "")
         return self._target(placeholder).name.casefold()
 
+    def _revision_source(self, artifact: RemoteArtifact, revision_id: str) -> str | None:
+        if revision_id == artifact.revision_id:
+            return artifact.source_code
+        fetch = getattr(self.api, "fetch_revision_source", None)
+        if fetch is None:
+            return None
+        try:
+            return fetch(artifact.kind, artifact.script_id, revision_id)
+        except SessionExpiredError:
+            raise
+        except StudioApiError:
+            return None
+
+    def _classify(self, artifact: RemoteArtifact, local: str, index: dict[str, str]) -> tuple[ChangeKind, str]:
+        """Compara local e Studio com a revisão em que a pasta foi sincronizada pela última vez."""
+        if local == artifact.source_code:
+            return ChangeKind.UNCHANGED, ""
+        base_revision = index.get(revisions.key(artifact.kind, artifact.script_id), "")
+        if not base_revision:
+            # Sem base (formato anterior ou artefato nunca sincronizado): não há como saber quem mudou.
+            return ChangeKind.UPDATE, ""
+        base = self._revision_source(artifact, base_revision)
+        if base is None:
+            return ChangeKind.CONFLICT, (
+                f"O código local difere do Studio e a revisão de origem {base_revision} não está "
+                "disponível para comparação. Confira as alterações manualmente."
+            )
+        if local == base:
+            return ChangeKind.UPDATE, ""
+        if artifact.source_code == base:
+            return ChangeKind.PUSH, "Código alterado localmente; pronto para publicar no Studio."
+        return ChangeKind.CONFLICT, (
+            "O código foi alterado localmente e também no Studio "
+            f"(revisão {base_revision} → {artifact.revision_id}). Resolva manualmente."
+        )
+
     def analyze_summaries(
         self,
         summaries: Iterable[tuple[ArtifactKind, dict]],
@@ -241,6 +297,7 @@ class Synchronizer:
                 artifacts.append(RemoteArtifact(kind, title, "", "", ""))
                 fetch_errors.append(str(exc))
 
+        index = revisions.load(self.root)
         local_scripts, scan_errors = self._local_scripts()
         scan_message = "; ".join(scan_errors)
         planned_directories = self.directory_changes(kind for kind, _summary in requested)
@@ -319,13 +376,15 @@ class Synchronizer:
             except (OSError, UnicodeError) as exc:
                 changes.append(SyncChange(ChangeKind.ERROR, artifact, target, str(exc)))
                 continue
-            status = ChangeKind.UNCHANGED if local == artifact.source_code else ChangeKind.UPDATE
+            status, message = self._classify(artifact, local, index)
             changes.append(
                 SyncChange(
                     status,
                     artifact,
                     target,
+                    message,
                     directory_changes=planned_directories.get(artifact.kind, ()),
+                    local_source=local if status is ChangeKind.PUSH else None,
                 )
             )
         return changes
@@ -335,7 +394,9 @@ class Synchronizer:
         changes: Iterable[SyncChange],
         cancelled: Callable[[], bool] | None = None,
         require_directory_preview: bool = False,
+        adopt: Iterable[SyncChange] = (),
     ) -> int:
+        """Grava os itens; `adopt` são itens já iguais ao Studio cuja revisão passa a ser a base."""
         selected = list(changes)
         actionable = [
             change for change in selected
@@ -364,10 +425,16 @@ class Synchronizer:
                     "As pastas locais mudaram depois da análise. Analise novamente antes de sincronizar."
                 )
         self._validate_directory_plan(directory_plan)
+        # Lido antes de tocar em qualquer arquivo: um índice ilegível interrompe a sincronização.
+        index_file = revisions.index_path(self.root)
+        current_index = revisions.load(self.root)
+        new_index = revisions.render(revisions.updated(current_index, [*actionable, *adopt]))
+        write_index = not index_file.is_file() or index_file.read_bytes() != new_index
         backup_id, manifest = self.backups.prepare(
             self.root,
             actionable,
             directory_moves=directory_plan,
+            extra_files=[(index_file, new_index)] if write_index else None,
         )
         written = 0
         try:
@@ -389,12 +456,160 @@ class Synchronizer:
                     written += 1
                 finally:
                     temporary.unlink(missing_ok=True)
+            if write_index:
+                self._write_bytes(index_file, new_index)
             self.backups.mark_applied(backup_id, manifest)
         except Exception:
             self.backups.abort(backup_id, manifest, self.root)
             raise
         self.last_backup_id = backup_id
         return written
+
+    @staticmethod
+    def _write_bytes(path: Path, content: bytes) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+        temporary = Path(temporary_name)
+        try:
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(content)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    # ---------------------------------------------------------------- publicação
+
+    revision_poll_delay = 0.5
+
+    def push(
+        self,
+        changes: Iterable[SyncChange],
+        overwrite: Iterable[str] = (),
+        cancelled: Callable[[], bool] | None = None,
+    ) -> list[PushResult]:
+        """Publica o código local como nova versão no Studio.
+
+        O fluxo é o do editor oficial: abrir o rascunho pessoal, gravar o código e publicá-lo.
+        `overwrite` lista os IDs cujo rascunho pessoal com outro conteúdo pode ser substituído.
+        Só o código é enviado; os parâmetros continuam como estão no Studio."""
+        allowed = set(overwrite)
+        results: list[PushResult] = []
+        for change in changes:
+            if change.status is not ChangeKind.PUSH or change.artifact is None or change.path is None:
+                continue
+            if cancelled and cancelled():
+                raise RuntimeError("Operação cancelada pelo usuário.")
+            try:
+                results.append(self._push_one(change, change.artifact.script_id in allowed))
+            except SessionExpiredError:
+                raise
+            except StudioApiError as exc:
+                results.append(PushResult(change, PushResult.ERROR, str(exc)))
+            except OSError as exc:
+                results.append(PushResult(change, PushResult.ERROR, str(exc)))
+        return results
+
+    def _discard_quietly(self, kind: ArtifactKind, draft_id: str) -> None:
+        try:
+            self.api.discard_draft(kind, draft_id)
+        except SessionExpiredError:
+            raise
+        except StudioApiError:
+            pass  # O rascunho fica no Studio; o erro original é o que importa.
+
+    def _push_one(self, change: SyncChange, allow_overwrite: bool) -> PushResult:
+        artifact = change.artifact
+        assert artifact is not None and change.path is not None
+        try:
+            local = change.path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            local = None
+        if local is None or local != change.local_source:
+            return PushResult(
+                change, PushResult.BLOCKED,
+                "O arquivo local mudou depois da análise. Analise novamente antes de enviar.",
+            )
+        kind = artifact.kind
+        if self.api.current_revision(kind, artifact.script_id) != artifact.revision_id:
+            return PushResult(
+                change, PushResult.BLOCKED,
+                "O Studio recebeu uma nova revisão depois da análise. Analise novamente antes de enviar.",
+            )
+        draft = self.api.open_draft(kind, artifact.script_id)
+        revision = draft.get("revisao")
+        draft_revision = str(revision.get("id") or "") if isinstance(revision, dict) else ""
+        if draft_revision and draft_revision != artifact.revision_id:
+            return PushResult(
+                change, PushResult.BLOCKED,
+                f"Você já tem um rascunho no Studio criado sobre a revisão {draft_revision}. "
+                "Descarte-o pelo Studio antes de enviar.",
+            )
+        draft_id = str(draft["id"])
+        existing = self.api.draft_source(kind, draft)
+        # Rascunho recém-aberto vem vazio ou com o código publicado; outro conteúdo é trabalho seu.
+        dirty = bool(existing) and existing != artifact.source_code and existing != local
+        if dirty and not allow_overwrite:
+            return PushResult(
+                change, PushResult.NEEDS_CONFIRMATION,
+                f"Você já tem um rascunho com outro conteúdo no Studio para este {kind.label.lower()}.",
+            )
+        try:
+            if existing != local:
+                saved = self.api.save_draft_source(kind, draft, local)
+                # Relatórios não devolvem o JRXML ao salvar; scripts ecoam o código gravado.
+                if saved is not None and saved != local:
+                    self._discard_quietly(kind, draft_id)
+                    return PushResult(change, PushResult.ERROR, "O Studio não confirmou o conteúdo enviado.")
+            published = self.api.publish_draft(kind, draft_id)
+        except PublishError as exc:
+            # O rascunho recusado é descartado para o Studio ficar como estava; o arquivo segue local.
+            self._discard_quietly(kind, draft_id)
+            return PushResult(change, PushResult.ERROR, f"O Studio não publicou: {exc}")
+        version = published.get("versao")
+        message = f"Publicado no Studio como versão {version}." if version else "Publicado no Studio."
+        new_revision = ""
+        try:
+            note, new_revision = self._refresh_after_publish(change, local)
+            message += note
+        except SessionExpiredError:
+            raise
+        except (StudioApiError, OSError, ValueError) as exc:
+            message += f" A revisão base local não foi atualizada ({exc}); analise novamente."
+        return PushResult(change, PushResult.PUBLISHED, message, new_revision)
+
+    def _published_revision(self, artifact: RemoteArtifact) -> str:
+        """Revisão atual, aguardando o Studio registrar a versão recém-publicada."""
+        revision = artifact.revision_id
+        for attempt in range(REVISION_POLL_ATTEMPTS):
+            revision = self.api.current_revision(artifact.kind, artifact.script_id)
+            if revision != artifact.revision_id:
+                break
+            if attempt < REVISION_POLL_ATTEMPTS - 1:
+                time.sleep(self.revision_poll_delay)
+        return revision
+
+    def _refresh_after_publish(self, change: SyncChange, source: str) -> tuple[str, str]:
+        """Faz da nova versão a base das próximas comparações.
+
+        Devolve um complemento da mensagem e a nova revisão ("" se o Studio ainda não a informou)."""
+        artifact = change.artifact
+        assert artifact is not None and change.path is not None
+        revision = self._published_revision(artifact)
+        if revision == artifact.revision_id:
+            return " O Studio ainda não informou a nova revisão; analise novamente em instantes.", ""
+        note = ""
+        if artifact.kind is ArtifactKind.REPORT:
+            # O Studio pode reformatar o JRXML; o arquivo local passa a ser o publicado.
+            published = self.api.download_report(artifact.script_id, artifact.title)
+            if published != source:
+                self._write_bytes(change.path, published.encode("utf-8"))
+                note = " O Studio ajustou o JRXML; o arquivo local recebeu a versão publicada."
+        current = revisions.load(self.root)
+        current[revisions.key(artifact.kind, artifact.script_id)] = revision
+        self._write_bytes(revisions.index_path(self.root), revisions.render(current))
+        return note, revision
 
     def undo(self, backup_id: str) -> int:
         return self.backups.undo(backup_id, self.root)
