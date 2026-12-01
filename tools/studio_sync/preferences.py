@@ -29,6 +29,11 @@ def _clean(data: Any) -> dict[str, Any]:
     for key in ("folder", "entity", "system"):
         if isinstance(data.get(key), str):
             result[key] = data[key].strip()
+    folders = data.get("projectFolders")
+    if isinstance(folders, dict):
+        result["projectFolders"] = {
+            str(key): value.strip() for key, value in folders.items() if isinstance(value, str) and value.strip()
+        }
     kinds = data.get("kinds")
     if isinstance(kinds, list) and all(isinstance(item, str) for item in kinds):
         result["kinds"] = [item for item in dict.fromkeys(kinds) if item in KINDS]

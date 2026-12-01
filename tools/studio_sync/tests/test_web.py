@@ -20,7 +20,7 @@ LOCAL_HEADERS = {"Host": "127.0.0.1:8765", "Content-Type": "application/json"}
 
 
 class WebSmokeTests(unittest.TestCase):
-    def test_deve_marcar_entidades_com_acesso_ao_orquestrador(self) -> None:
+    def test_deve_listar_somente_entidades_com_acesso_ao_orquestrador(self) -> None:
         state = AppState()
         state.accesses = [
             AccessOption("Com Orquestrador", "1", "10", "103", "Sistema 103"),
@@ -31,7 +31,7 @@ class WebSmokeTests(unittest.TestCase):
         entities = {item["id"]: item for item in state.public()["entities"]}
 
         self.assertTrue(entities["1"]["orchestrator"])
-        self.assertFalse(entities["2"]["orchestrator"])
+        self.assertNotIn("2", entities)
         self.assertTrue(entities["3"]["orchestrator"])
 
     def test_deve_preservar_tag_ao_substituir_sistemas_da_entidade(self) -> None:

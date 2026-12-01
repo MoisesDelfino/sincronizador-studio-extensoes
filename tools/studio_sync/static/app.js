@@ -79,6 +79,7 @@ function updateWizard() {
   });
   $('#step-description').textContent = stepDescriptions[currentStep];
   $('#context-next').disabled = busy || !contextSelected();
+  $('#auto-open').disabled = busy || !contextSelected();
   updateAnalyzeAvailability();
 }
 
@@ -411,9 +412,10 @@ $('#choose').onclick = () => {
   browseFolder($('#folder').value);
 };
 function closeFolderDialog() {
+  folderTarget = '';
   folderController?.abort();
   $('#folder-modal').hidden = true;
-  document.body.classList.remove('modal-open');
+  if ($('#auto-modal').hidden) document.body.classList.remove('modal-open');
   $('#choose').focus();
 }
 $('#folder-cancel').onclick = closeFolderDialog;
@@ -424,6 +426,13 @@ $('#folder-up').onclick = () => folderParent && browseFolder(folderParent);
 $('#folder-go').onclick = () => browseFolder($('#folder-current').value);
 $('#folder-current').onkeydown = event => { if (event.key === 'Enter') browseFolder(event.currentTarget.value); };
 $('#folder-select').onclick = () => {
+  if (folderTarget === 'auto') {
+    folderTarget = '';
+    $('#auto-folder').value = $('#folder-current').value;
+    $('#folder-modal').hidden = true;
+    savePrefs({folder: $('#auto-folder').value});
+    return;
+  }
   const changed = $('#folder').value !== $('#folder-current').value;
   $('#folder').value = $('#folder-current').value;
   $('#folder-modal').hidden = true;
@@ -604,6 +613,9 @@ document.addEventListener('keydown', event => {
   } else if (!$('#folder-modal').hidden) {
     event.preventDefault();
     closeFolderDialog();
+  } else if (!$('#auto-modal').hidden && $('#loading').hidden) {
+    event.preventDefault();
+    closeAutoDialog();
   } else if (!$('#loading').hidden && actionController) {
     event.preventDefault();
     $('#loading-cancel').click();
@@ -778,3 +790,124 @@ setTheme(document.documentElement.dataset.theme);
 restorePrefs();
 refresh();
 setInterval(() => { if (busy) refresh(); }, 900);
+
+// ---------------------------------------------------------------- sincronização automática
+let autoProjects = [];
+let folderTarget = '';
+
+const autoKinds = () => ({
+  job: $('#job').checked, component: $('#component').checked, critique: $('#critique').checked,
+  dynamicSource: $('#dynamic-source').checked, report: $('#report').checked,
+});
+
+function openAutoDialog() {
+  if (!$('#entity').value) return toast('Selecione uma entidade com acesso ao Orquestrador.');
+  if (!$('#auto-folder').value && $('#folder').value) $('#auto-folder').value = $('#folder').value;
+  autoProjects = [];
+  $('#auto-projects').innerHTML = '';
+  $('#auto-tokens').innerHTML = '';
+  $('#auto-message').textContent = '';
+  $('#auto-run').disabled = true;
+  $('#auto-modal').hidden = false;
+  document.body.classList.add('modal-open');
+}
+
+function closeAutoDialog() {
+  $('#auto-modal').hidden = true;
+  document.body.classList.remove('modal-open');
+}
+
+function autoBody(extra = {}) {
+  return JSON.stringify({entity: $('#entity').value, folder: $('#auto-folder').value, ...extra});
+}
+
+function renderAutoProjects() {
+  $('#auto-projects').innerHTML = autoProjects.map((project, index) => `
+    <div class="auto-row">
+      <input type="checkbox" data-index="${index}" ${project.problem ? 'disabled' : 'checked'}>
+      <strong>${esc(project.system)}</strong>
+      ${project.problem
+        ? `<span class="auto-problem">${esc(project.problem)}<br><input type="text" data-folder="${index}" placeholder="Informe a pasta do projeto (repositório Git)"></span>`
+        : `<span>${esc(project.base)}</span>`}
+    </div>`).join('');
+  const hosts = [...new Set(autoProjects.filter(project => !project.problem && project.host && !project.hasToken).map(project => project.host))];
+  $('#auto-tokens').innerHTML = hosts.map(host => `
+    <div class="auto-token" data-host="${esc(host)}">
+      <input type="password" placeholder="Token pessoal do GitLab (${esc(host)})" autocomplete="off">
+      <button class="button secondary" type="button">Salvar token</button>
+      <p>Crie em <a href="https://${esc(host)}/-/user_settings/personal_access_tokens?name=Studio+Sync&scopes=api,write_repository" target="_blank" rel="noopener">${esc(host)} → Preferências → Tokens de acesso</a> com os escopos <code>api</code> e <code>write_repository</code>. Ele fica no chaveiro do sistema.</p>
+    </div>`).join('');
+  $('#auto-tokens').querySelectorAll('.auto-token').forEach(box => {
+    box.querySelector('button').onclick = () => action(async signal => {
+      const data = await request('/api/gitlabToken', {
+        method: 'POST', signal,
+        body: JSON.stringify({host: box.dataset.host, token: box.querySelector('input').value}),
+      });
+      autoProjects.forEach(project => { if (project.host === box.dataset.host) project.hasToken = true; });
+      renderAutoProjects();
+      toast(`Token salvo para ${data.user}.${data.persisted ? '' : ' (somente nesta sessão: o chaveiro não está disponível)'}`);
+    });
+  });
+  const ready = autoProjects.some(project => !project.problem);
+  $('#auto-run').disabled = !ready || hosts.length > 0;
+}
+
+function autoFolderOverrides() {
+  const folders = {};
+  $('#auto-projects').querySelectorAll('input[data-folder]').forEach(input => {
+    if (input.value.trim()) folders[autoProjects[Number(input.dataset.folder)].system] = input.value.trim();
+  });
+  return folders;
+}
+
+$('#auto-open').onclick = openAutoDialog;
+$('#auto-close').onclick = closeAutoDialog;
+$('#auto-choose').onclick = () => {
+  folderTarget = 'auto';
+  $('#folder-modal').hidden = false;
+  browseFolder($('#auto-folder').value || $('#folder').value);
+};
+
+$('#auto-plan').onclick = () => {
+  if (!$('#auto-folder').value) return toast('Escolha a pasta raiz dos projetos.');
+  savePrefs({folder: $('#auto-folder').value});
+  return action(async signal => {
+    const data = await request('/api/autoPlan', {
+      method: 'POST', signal, body: autoBody({folders: autoFolderOverrides()}),
+    });
+    autoProjects = data.projects;
+    renderAutoProjects();
+    $('#auto-message').textContent = `${autoProjects.filter(project => !project.problem).length} de ${autoProjects.length} projeto(s) localizado(s).`;
+  });
+};
+
+$('#auto-run').onclick = async () => {
+  const branch = $('#auto-branch').value.trim();
+  if (!branch) return toast('Informe o nome da branch.');
+  const projects = [...$('#auto-projects').querySelectorAll('input[type="checkbox"]:checked')]
+    .map(input => ({system: autoProjects[Number(input.dataset.index)].system, access: autoProjects[Number(input.dataset.index)].access}));
+  if (!projects.length) return toast('Selecione ao menos um projeto.');
+  if (!await confirmAction({
+    eyebrow: 'CONFIRMAR',
+    title: 'Sincronizar e abrir MR?',
+    description: `Em cada projeto selecionado será feito git pull da branch principal, criada a branch ${branch}, `
+      + 'gravados os artefatos do Studio, feito commit, push e aberto o MR.',
+    acceptLabel: 'Sincronizar agora →',
+    icon: '⚡',
+    count: projects.length
+  })) return;
+  await action(async signal => {
+    const data = await request('/api/autoRun', {
+      method: 'POST', signal, body: autoBody({branch, projects, ...autoKinds()}),
+    });
+    $('#auto-projects').innerHTML = data.results.map(result => `
+      <div class="auto-result ${esc(result.status)}">
+        <strong>${esc(result.system)}</strong> — ${esc(result.message)}
+        ${result.mergeRequest ? `<br><a href="${esc(result.mergeRequest)}" target="_blank" rel="noopener">${esc(result.mergeRequest)}</a>` : ''}
+      </div>`).join('');
+    $('#auto-run').disabled = true;
+    $('#auto-message').textContent = `${data.results.filter(result => result.mergeRequest).length} MR(s) aberto(s).`;
+  });
+};
+
+$('#auto-modal').onclick = event => { if (event.target === $('#auto-modal')) closeAutoDialog(); };

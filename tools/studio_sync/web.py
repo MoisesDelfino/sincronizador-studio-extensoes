@@ -19,10 +19,18 @@ from .backup import BackupStore
 from . import local_guard, preferences
 from .instance import clear_running_instance, register_running_instance, running_instance_url
 from .models import AccessOption, ArtifactKind, ChangeKind, SyncChange
+from . import autosync
+from .credentials import TokenStore
+from .gitflow import GitLab, GitLabError, commit_message
+from .projects import plan_project
 from .sync import Synchronizer
 
 STATIC = Path(__file__).with_name("static")
 ORCHESTRATOR_SYSTEM_IDS = {"103"}
+AUTO_KINDS = (
+    ("job", ArtifactKind.JOB), ("component", ArtifactKind.COMPONENT), ("critique", ArtifactKind.CRITIQUE),
+    ("dynamicSource", ArtifactKind.DYNAMIC_SOURCE), ("report", ArtifactKind.REPORT),
+)
 
 
 def _is_orchestrator(access: AccessOption) -> bool:
@@ -52,6 +60,7 @@ class AppState:
         self.root: Path | None = None
         self.ignored_by_filters = 0
         self.preferences: dict[str, Any] = {}
+        self.tokens = TokenStore()
         self.last_backup_id = ""
         self.cancel_event = threading.Event()
 
@@ -152,7 +161,10 @@ class AppState:
                 "accesses": [
                     {"label": item.label, "system": item.system_name} for item in self.accesses
                 ],
-                "entities": sorted(entities.values(), key=lambda item: item["label"].casefold()),
+                "entities": sorted(
+                    (item for item in entities.values() if item["orchestrator"]),
+                    key=lambda item: item["label"].casefold(),
+                ),
                 "counts": counts,
                 "canUndo": bool(self.last_backup_id and self.root),
                 "ignoredByFilters": self.ignored_by_filters,
@@ -257,6 +269,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.load_filters()
             elif self.path == "/api/saveFilters":
                 self.save_filters()
+            elif self.path == "/api/autoPlan":
+                self.auto_plan()
+            elif self.path == "/api/autoRun":
+                self.auto_run()
+            elif self.path == "/api/gitlabToken":
+                self.save_gitlab_token()
             elif self.path == "/api/systems":
                 self.load_systems()
             elif self.path == "/api/analyze":
@@ -417,9 +435,8 @@ class Handler(BaseHTTPRequestHandler):
             }
         )
 
-    def load_systems(self) -> None:
-        body = self.read_json()
-        entity_id = str(body.get("entity", ""))
+    @staticmethod
+    def _refresh_systems(entity_id: str) -> list[AccessOption]:
         api = STATE.api
         if api is None:
             raise ValueError("Faça a autenticação primeiro.")
@@ -448,7 +465,116 @@ class Handler(BaseHTTPRequestHandler):
             STATE.accesses = [item for item in STATE.accesses if item.entity_id != entity_id]
             STATE.accesses.extend(systems)
         STATE.update(f"{len(systems)} sistema(s) disponível(is) para a entidade.", False)
+        return systems
+
+    def load_systems(self) -> None:
+        body = self.read_json()
+        self._refresh_systems(str(body.get("entity", "")))
         self.send_json(STATE.public())
+
+    # ------------------------------------------------------- sincronização automática
+
+    @staticmethod
+    def _auto_context(body: dict[str, Any]) -> tuple[str, Path]:
+        entity = str(body.get("entity") or "")
+        if entity not in STATE.orchestrator_entities and not any(
+            item.entity_id == entity and _is_orchestrator(item) for item in STATE.accesses
+        ):
+            raise ValueError("Selecione uma entidade com acesso ao Orquestrador.")
+        folder = str(body.get("folder") or "").strip()
+        root = Path(folder).expanduser() if folder else None
+        if root is None or not root.is_dir():
+            raise ValueError("Escolha a pasta raiz dos projetos.")
+        return entity, root.resolve()
+
+    @staticmethod
+    def _plan_rows(plans: list[Any]) -> list[dict[str, Any]]:
+        return [
+            {
+                "system": plan.system,
+                "access": plan.access_index,
+                "folder": str(plan.folder) if plan.folder else "",
+                "base": str(plan.base) if plan.base else "",
+                "host": plan.remote.host if plan.remote else "",
+                "hasToken": bool(plan.remote and (not plan.remote.host or STATE.tokens.get(plan.remote.host))),
+                "problem": plan.problem,
+            }
+            for plan in plans
+        ]
+
+    def auto_plan(self) -> None:
+        STATE.begin_operation()
+        body = self.read_json()
+        entity, root = self._auto_context(body)
+        systems = self._refresh_systems(entity)
+        saved = dict(STATE.preferences.get("projectFolders", {}))
+        overrides = body.get("folders")
+        if isinstance(overrides, dict):
+            saved.update({str(k): v.strip() for k, v in overrides.items() if isinstance(v, str) and v.strip()})
+            STATE.preferences = preferences.save({"projectFolders": saved})
+        STATE.update("Procurando as pastas dos projetos...", True)
+        plans = [
+            plan_project(root, item.system_name, STATE.accesses.index(item), saved)
+            for item in sorted(systems, key=lambda value: value.system_name.casefold())
+            if item.system_id or item.system_name != "Sistema não identificado"
+        ]
+        STATE.update(f"{sum(plan.ready for plan in plans)} de {len(plans)} projeto(s) localizado(s).", False)
+        self.send_json({"projects": self._plan_rows(plans)})
+
+    def save_gitlab_token(self) -> None:
+        body = self.read_json()
+        host = str(body.get("host") or "").strip().lower()
+        token = str(body.get("token") or "").strip()
+        if not host or not token:
+            raise ValueError("Informe o token do GitLab.")
+        try:
+            user = GitLab(host, token).current_user()
+        except GitLabError as exc:
+            raise ValueError(str(exc)) from exc
+        persisted = STATE.tokens.save(host, token)
+        self.send_json({"user": str(user.get("name") or user.get("username") or ""), "persisted": persisted})
+
+    def auto_run(self) -> None:
+        STATE.begin_operation()
+        body = self.read_json()
+        if STATE.api is None:
+            raise ValueError("Faça a autenticação primeiro.")
+        entity, root = self._auto_context(body)
+        branch = str(body.get("branch") or "").strip()
+        if not branch:
+            raise ValueError("Informe o nome da branch.")
+        commit_message(branch)  # exige a chave do chamado no nome
+        kinds = [kind for flag, kind in AUTO_KINDS if body.get(flag, True)]
+        if not kinds:
+            raise ValueError("Selecione ao menos um tipo de artefato.")
+        requested = body.get("projects")
+        if not isinstance(requested, list) or not requested:
+            raise ValueError("Selecione ao menos um projeto.")
+        saved = dict(STATE.preferences.get("projectFolders", {}))
+        for item in requested:
+            if isinstance(item, dict) and item.get("folder") and item.get("system"):
+                saved[str(item["system"])] = str(item["folder"]).strip()
+        STATE.preferences = preferences.save({"projectFolders": saved, "folder": str(root), "entity": entity})
+        results = []
+        for item in requested:
+            STATE.ensure_not_cancelled()
+            access_index = int(item.get("access", -1)) if isinstance(item, dict) else -1
+            if not 0 <= access_index < len(STATE.accesses):
+                continue
+            access = STATE.accesses[access_index]
+            plan = plan_project(root, access.system_name, access_index, saved)
+            token = STATE.tokens.get(plan.remote.host) if plan.remote else ""
+            STATE.update(f"{access.system_name}: iniciando...", True)
+            results.append(autosync.run_project(
+                STATE.api, access, plan, branch, kinds, token,
+                progress=lambda text: STATE.update(text, True), cancelled=STATE.cancelled,
+            ))
+        done = sum(result.status == autosync.DONE for result in results)
+        STATE.update(f"Concluído: {done} MR(s) aberto(s) em {len(results)} projeto(s).", False)
+        self.send_json({"results": [
+            {"system": r.system, "status": r.status, "message": r.message, "mergeRequest": r.merge_request}
+            for r in results
+        ]})
 
     def analyze(self) -> None:
         STATE.begin_operation()

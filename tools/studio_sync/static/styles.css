@@ -514,3 +514,19 @@ html[data-theme="light"] .toast-action.ERRO { color: #a92534; background: #fdebe
 html[data-theme="light"] .toast-action.CONFIRMAR { color: #8a5a00; background: #fdf1d8; }
 .toast-items li { grid-template-columns: 84px 1fr; }
 .toast-items li small { white-space: normal; }
+
+/* Sincronização automática */
+.auto-dialog { max-width: 760px; width: calc(100vw - 32px); max-height: calc(100vh - 48px); overflow-y: auto; }
+.auto-dialog input[type="text"], .auto-dialog input:not([type]), .auto-dialog input[type="password"] { width: 100%; box-sizing: border-box; }
+.auto-actions { margin: 10px 0; }
+.auto-projects { display: grid; gap: 6px; margin: 10px 0; }
+.auto-row { display: grid; grid-template-columns: 22px 150px 1fr; gap: 10px; align-items: center; padding: 7px 9px; border: 1px solid #2a3142; border-radius: 6px; font-size: 13px; }
+.auto-row small { grid-column: 3; opacity: .75; }
+.auto-row .auto-problem { color: #ff929c; }
+.auto-token { display: grid; grid-template-columns: 1fr auto; gap: 8px; margin: 6px 0; align-items: center; }
+.auto-token p { grid-column: 1 / -1; margin: 0; font-size: 12px; opacity: .85; }
+.auto-result { padding: 7px 9px; border-radius: 6px; margin: 4px 0; font-size: 13px; border: 1px solid #2a3142; }
+.auto-result.CONCLUIDO { border-color: #2f7d62; }
+.auto-result.ERRO { border-color: #a3434c; }
+.auto-result a { color: #8aafff; word-break: break-all; }
+html[data-theme="light"] .auto-row, html[data-theme="light"] .auto-result { border-color: #d5dbe6; }
