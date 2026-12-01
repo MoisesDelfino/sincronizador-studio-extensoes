@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from .api import SessionExpiredError, StudioApi
+from .api import SessionExpiredError, StudioApi, StudioApiError
 from .auth import authenticate_interactively
 from . import filters as filters_module
 from .backup import BackupStore
@@ -271,6 +271,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.save_filters()
             elif self.path == "/api/autoPlan":
                 self.auto_plan()
+            elif self.path == "/api/autoPreview":
+                self.auto_preview()
             elif self.path == "/api/autoRun":
                 self.auto_run()
             elif self.path == "/api/gitlabToken":
@@ -533,6 +535,51 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError(str(exc)) from exc
         persisted = STATE.tokens.save(host, token)
         self.send_json({"user": str(user.get("name") or user.get("username") or ""), "persisted": persisted})
+
+    def auto_preview(self) -> None:
+        """Arquivos que cada projeto receberia, sem gravar nada nem mexer no Git."""
+        STATE.begin_operation()
+        body = self.read_json()
+        if STATE.api is None:
+            raise ValueError("Faça a autenticação primeiro.")
+        _entity, root = self._auto_context(body)
+        kinds = [kind for flag, kind in AUTO_KINDS if body.get(flag, True)]
+        requested = body.get("projects")
+        if not kinds or not isinstance(requested, list) or not requested:
+            raise ValueError("Selecione ao menos um projeto e um tipo de artefato.")
+        saved = STATE.preferences.get("projectFolders", {})
+        projects = []
+        for item in requested:
+            STATE.ensure_not_cancelled()
+            index = int(item.get("access", -1)) if isinstance(item, dict) else -1
+            if not 0 <= index < len(STATE.accesses):
+                continue
+            access = STATE.accesses[index]
+            plan = plan_project(root, access.system_name, index, saved)
+            row: dict[str, Any] = {"system": access.system_name, "files": [], "problems": 0, "error": plan.problem}
+            if plan.ready and plan.base is not None:
+                STATE.update(f"{access.system_name}: consultando o Studio...", True)
+                try:
+                    STATE.api.select_access(access)
+                    changes = autosync.collect_changes(
+                        STATE.api, plan.base, kinds, lambda text: STATE.update(text, True), STATE.cancelled
+                    )
+                except (StudioApiError, OSError, ValueError) as exc:
+                    row["error"] = str(exc)
+                    changes = []
+                repo = plan.repo or plan.base
+                for change in changes:
+                    if change.status in (ChangeKind.CREATE, ChangeKind.UPDATE) and change.path is not None:
+                        try:
+                            shown = str(change.path.relative_to(repo))
+                        except ValueError:
+                            shown = str(change.path)
+                        row["files"].append({"path": shown, "action": change.status.value})
+                    elif change.status in (ChangeKind.CONFLICT, ChangeKind.ERROR):
+                        row["problems"] += 1
+            projects.append(row)
+        STATE.update("Prévia pronta.", False)
+        self.send_json({"projects": projects})
 
     def auto_run(self) -> None:
         STATE.begin_operation()

@@ -530,3 +530,5 @@ html[data-theme="light"] .toast-action.CONFIRMAR { color: #8a5a00; background: #
 .auto-result.ERRO { border-color: #a3434c; }
 .auto-result a { color: #8aafff; word-break: break-all; }
 html[data-theme="light"] .auto-row, html[data-theme="light"] .auto-result { border-color: #d5dbe6; }
+.confirm-details { max-height: 260px; overflow-y: auto; margin: 10px 0; font-size: 13px; }
+.confirm-details ul { margin: 4px 0 10px; padding-left: 18px; word-break: break-all; opacity: .9; }

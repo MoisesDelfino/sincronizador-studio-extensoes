@@ -139,7 +139,7 @@ function synchronizationToast(result) {
   toastTimer = setTimeout(() => element.classList.remove('show'), 9000);
 }
 
-function confirmAction({eyebrow, title, description, acceptLabel, icon = '✓', count = null}) {
+function confirmAction({eyebrow, title, description, acceptLabel, icon = '✓', count = null, details = null}) {
   return new Promise(resolve => {
     const modal = $('#confirm-modal');
     const accept = $('#confirm-accept');
@@ -152,6 +152,20 @@ function confirmAction({eyebrow, title, description, acceptLabel, icon = '✓', 
     $('#confirm-icon').textContent = icon;
     accept.textContent = acceptLabel;
     summary.hidden = count === null;
+    const detailBox = $('#confirm-details');
+    detailBox.replaceChildren();
+    detailBox.hidden = !details;
+    (details || []).forEach(group => {
+      const heading = document.createElement('strong');
+      heading.textContent = group.title;
+      const list = document.createElement('ul');
+      group.items.forEach(text => {
+        const li = document.createElement('li');
+        li.textContent = text;
+        list.append(li);
+      });
+      detailBox.append(heading, list);
+    });
     if (count !== null) $('#confirm-count').textContent = count;
     modal.hidden = false;
     document.body.classList.add('modal-open');
@@ -887,14 +901,30 @@ $('#auto-run').onclick = async () => {
   const projects = [...$('#auto-projects').querySelectorAll('input[type="checkbox"]:checked')]
     .map(input => ({system: autoProjects[Number(input.dataset.index)].system, access: autoProjects[Number(input.dataset.index)].access}));
   if (!projects.length) return toast('Selecione ao menos um projeto.');
+  let preview = [];
+  await action(async signal => {
+    preview = (await request('/api/autoPreview', {
+      method: 'POST', signal, body: autoBody({projects, ...autoKinds()}),
+    })).projects;
+  });
+  const total = preview.reduce((sum, project) => sum + project.files.length, 0);
+  if (!preview.length) return;
+  if (!total) return toast('Nenhum arquivo para atualizar nos projetos selecionados.');
+  const actionLabel = {CRIAR: 'novo', ATUALIZAR: 'atualizado'};
   if (!await confirmAction({
     eyebrow: 'CONFIRMAR',
     title: 'Sincronizar e abrir MR?',
-    description: `Em cada projeto selecionado será feito git pull da branch principal, criada a branch ${branch}, `
-      + 'gravados os artefatos do Studio, feito commit, push e aberto o MR.',
+    description: `Cada projeto com arquivos abaixo terá a branch ${branch} criada, commit, push e um MR próprio. `
+      + 'A lista é uma prévia sobre a pasta atual; o git pull pode alterá-la.',
     acceptLabel: 'Sincronizar agora →',
     icon: '⚡',
-    count: projects.length
+    count: total,
+    details: preview.map(project => ({
+      title: project.error
+        ? `${project.system} — ${project.error}`
+        : `${project.system} (${project.files.length ? `${project.files.length} arquivo(s), 1 MR` : 'sem alterações, sem MR'})${project.problems ? ` · ${project.problems} com conflito/erro` : ''}`,
+      items: project.files.map(file => `${file.path} (${actionLabel[file.action] || file.action})`)
+    }))
   })) return;
   await action(async signal => {
     const data = await request('/api/autoRun', {
