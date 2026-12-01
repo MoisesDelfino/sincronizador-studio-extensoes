@@ -108,6 +108,17 @@ Depois de sincronizar, é possível voltar e selecionar outra entidade, sistema 
 
 Para saber quem alterou, a ferramenta compara a pasta e o Studio com a revisão em que a pasta foi sincronizada pela última vez, registrada em `.studio-sync/revisoes.json` (veja abaixo). Artefatos que nunca passaram por uma sincronização não têm essa base: se diferirem do Studio, aparecem como **Atualizar**, e o download sobrescreve a versão local. Confira antes, ou use **Desfazer última sincronização**. A base é registrada na primeira sincronização depois da análise.
 
+## Sincronização automática com Git
+
+Na etapa **Origem**, **⚡ Sincronização automática com Git** atualiza vários projetos de uma vez. A lista de entidades mostra somente as que têm acesso ao **Orquestrador**.
+
+1. Escolha a **pasta raiz dos projetos** (por exemplo `~/Documentos/ProjetosContratos/Orquestrador`) e informe o **nome da branch**, com a chave do chamado (por exemplo `feature/COM-1234-atualiza-artefatos`).
+2. **Buscar projetos** procura, até dois níveis abaixo da raiz, uma pasta com o nome de cada sistema da entidade (sem diferenciar acento, maiúsculas nem espaços: `Prestação de Contas` = `PrestacaoContas`). Dentro dela usa a subpasta `scripts`, se existir, senão a própria pasta; o repositório Git é o que contém essa pasta. Se alguma pasta não for encontrada, informe o caminho e busque de novo: a escolha fica lembrada.
+3. Informe o **token pessoal do GitLab** quando pedido (escopos `api` e `write_repository`; a tela de criação abre pelo link). Ele fica no chaveiro do sistema e serve para pull, push e para abrir o MR.
+4. **Sincronizar e abrir MR** faz, em cada projeto: `git pull` da branch principal (`main` ou `master`) → cria a branch → baixa os artefatos do Studio → commit `#:COM-1234: Atualiza artefatos no git` (a chave vem do nome da branch) → push → MR atribuído a você. Os links dos MRs aparecem no resultado.
+
+Projetos sem diferença em relação ao Git não geram branch nem MR. Repositórios com alterações não commitadas são recusados. Itens em conflito ou com erro não são alterados e são avisados no resultado.
+
 ## Filtros
 
 O botão **Filtros**, na etapa da pasta, define quais artefatos são buscados e sincronizados. As regras ficam no `.studio-sync.json` da raiz da pasta, então vão para o Git e valem para todos que usam o repositório:

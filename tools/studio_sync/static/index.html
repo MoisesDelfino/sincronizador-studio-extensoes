@@ -53,7 +53,7 @@
         <div class="field"><label id="entity-label" for="entity-trigger">Entidade</label><div class="entity-select"><button class="entity-select-trigger" id="entity-trigger" type="button" aria-labelledby="entity-label entity-trigger-label" aria-haspopup="listbox" aria-expanded="false" disabled><span class="entity-trigger-label" id="entity-trigger-label">Autentique-se primeiro</span><span class="entity-access-tag" id="entity-trigger-tag" hidden>Orquestrador</span><span class="entity-chevron" aria-hidden="true">⌄</span></button><div class="entity-menu" id="entity-menu" role="listbox" aria-labelledby="entity-label" hidden></div><select id="entity" hidden disabled aria-hidden="true" tabindex="-1"><option>Autentique-se primeiro</option></select></div></div>
         <div class="field"><label for="access">Sistema</label><select id="access" disabled><option>Selecione uma entidade</option></select></div>
       </div>
-      <div class="wizard-actions"><button class="button secondary wizard-back" data-target="1">← Voltar</button><button class="button primary" id="context-next" disabled>Continuar <span>→</span></button></div>
+      <div class="wizard-actions"><button class="button secondary wizard-back" data-target="1">← Voltar</button><button class="button secondary" id="auto-open" type="button" title="Atualiza todos os projetos, cria a branch, o commit e o MR" disabled>⚡ Sincronização automática com Git</button><button class="button primary" id="context-next" disabled>Continuar <span>→</span></button></div>
     </section>
 
     <section class="wizard-panel" data-panel="3" hidden>
@@ -123,6 +123,26 @@
     </section>
   </main>
 
+  <div class="modal-backdrop" id="auto-modal" hidden>
+    <section class="folder-dialog auto-dialog" role="dialog" aria-modal="true" aria-labelledby="auto-title">
+      <div class="folder-dialog-head">
+        <div><span class="eyebrow">SINCRONIZAÇÃO AUTOMÁTICA</span><h2 id="auto-title">Atualizar projetos, abrir branch e MR</h2></div>
+        <button class="quiet" id="auto-close" aria-label="Fechar">Fechar</button>
+      </div>
+      <p class="filters-description">Para cada sistema da entidade selecionada: atualiza a branch principal (main/master), baixa os artefatos do Studio, cria a branch, commita, faz o push e abre o MR atribuído a você.</p>
+      <div class="field"><label for="auto-folder">Pasta raiz dos projetos</label><div class="folder"><input id="auto-folder" placeholder="Nenhuma pasta selecionada" readonly><button id="auto-choose" type="button">Escolher pasta</button></div></div>
+      <div class="field"><label for="auto-branch">Nome da branch (com a chave do chamado)</label><input id="auto-branch" placeholder="feature/COM-1234-atualiza-artefatos" autocomplete="off"></div>
+      <div class="auto-actions"><button class="button secondary" id="auto-plan" type="button">Buscar projetos</button></div>
+      <div id="auto-tokens"></div>
+      <div id="auto-projects" class="auto-projects"></div>
+      <p class="filters-summary" id="auto-message" aria-live="polite"></p>
+      <div class="folder-dialog-actions">
+        <span></span>
+        <div class="filters-actions"><button class="button primary" id="auto-run" type="button" disabled>Sincronizar e abrir MR →</button></div>
+      </div>
+    </section>
+  </div>
+
   <div class="modal-backdrop" id="folder-modal" hidden>
     <section class="folder-dialog" role="dialog" aria-modal="true" aria-labelledby="folder-title">
       <div class="folder-dialog-head">
@@ -172,6 +192,30 @@
         <div class="filters-actions">
           <button class="button secondary" id="filters-close" type="button">Cancelar</button>
           <button class="button primary" id="filters-save" type="button">Salvar filtros</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div class="modal-backdrop" id="review-modal" hidden>
+    <section class="folder-dialog review-dialog" role="dialog" aria-modal="true" aria-labelledby="review-title">
+      <div class="folder-dialog-head">
+        <div><span class="eyebrow">REVISAR ANTES DE SINCRONIZAR</span><h2 id="review-title">Arquivos que serão atualizados</h2></div>
+        <button class="quiet" id="review-close" aria-label="Fechar">Fechar</button>
+      </div>
+      <p class="filters-description" id="review-description"></p>
+      <div class="review-tools">
+        <input id="review-search" type="search" placeholder="Filtrar arquivos">
+        <button class="quiet" id="review-all" type="button">Marcar todos</button>
+        <button class="quiet" id="review-none" type="button">Desmarcar todos</button>
+        <span class="selection-count" id="review-count"></span>
+      </div>
+      <div class="review-list" id="review-list"></div>
+      <div class="folder-dialog-actions">
+        <span></span>
+        <div class="filters-actions">
+          <button class="button secondary" id="review-cancel" type="button">Cancelar</button>
+          <button class="button primary" id="review-accept" type="button">Sincronizar agora →</button>
         </div>
       </div>
     </section>

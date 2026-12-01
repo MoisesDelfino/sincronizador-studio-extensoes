@@ -2,6 +2,7 @@
 
 Usa apenas a biblioteca padrão, para poder rodar antes de qualquer dependência.
 """
+import hashlib
 import os
 import shutil
 import subprocess
@@ -124,6 +125,17 @@ def criar_venv() -> bool:
         return False
 
 
+def assinatura_requisitos() -> str:
+    return hashlib.sha256(REQUISITOS.read_bytes()).hexdigest()
+
+
+def ambiente_atualizado() -> bool:
+    try:
+        return MARCA.read_text().strip() == assinatura_requisitos()
+    except OSError:
+        return False
+
+
 def preparar(env: dict) -> None:
     print("Preparando o Studio Sync (somente na primeira vez, pode levar alguns minutos)...")
     if criar_venv():
@@ -143,7 +155,7 @@ def preparar(env: dict) -> None:
     configurar_download_playwright(env)
     subprocess.check_call([py, "-m", "playwright", "install", "chromium"], env=env)
     MARCA.parent.mkdir(exist_ok=True)
-    MARCA.write_text("ok")
+    MARCA.write_text(assinatura_requisitos())
 
 
 def interprete(env: dict):
@@ -164,7 +176,7 @@ def main() -> int:
     atualizar_repositorio(env)
     instalar_integracao_linux()
     try:
-        if not MARCA.exists():
+        if not ambiente_atualizado():
             preparar(env)
         py, env = interprete(env)
         return subprocess.call([py, str(RAIZ / "sincronizar_studio.py")], env=env, cwd=RAIZ)

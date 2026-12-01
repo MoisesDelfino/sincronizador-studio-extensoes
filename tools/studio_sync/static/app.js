@@ -79,6 +79,7 @@ function updateWizard() {
   });
   $('#step-description').textContent = stepDescriptions[currentStep];
   $('#context-next').disabled = busy || !contextSelected();
+  $('#auto-open').disabled = busy || !contextSelected();
   updateAnalyzeAvailability();
 }
 
@@ -411,9 +412,10 @@ $('#choose').onclick = () => {
   browseFolder($('#folder').value);
 };
 function closeFolderDialog() {
+  folderTarget = '';
   folderController?.abort();
   $('#folder-modal').hidden = true;
-  document.body.classList.remove('modal-open');
+  if ($('#auto-modal').hidden) document.body.classList.remove('modal-open');
   $('#choose').focus();
 }
 $('#folder-cancel').onclick = closeFolderDialog;
@@ -424,6 +426,13 @@ $('#folder-up').onclick = () => folderParent && browseFolder(folderParent);
 $('#folder-go').onclick = () => browseFolder($('#folder-current').value);
 $('#folder-current').onkeydown = event => { if (event.key === 'Enter') browseFolder(event.currentTarget.value); };
 $('#folder-select').onclick = () => {
+  if (folderTarget === 'auto') {
+    folderTarget = '';
+    $('#auto-folder').value = $('#folder-current').value;
+    $('#folder-modal').hidden = true;
+    savePrefs({folder: $('#auto-folder').value});
+    return;
+  }
   const changed = $('#folder').value !== $('#folder-current').value;
   $('#folder').value = $('#folder-current').value;
   $('#folder-modal').hidden = true;
@@ -604,6 +613,9 @@ document.addEventListener('keydown', event => {
   } else if (!$('#folder-modal').hidden) {
     event.preventDefault();
     closeFolderDialog();
+  } else if (!$('#auto-modal').hidden && $('#loading').hidden) {
+    event.preventDefault();
+    closeAutoDialog();
   } else if (!$('#loading').hidden && actionController) {
     event.preventDefault();
     $('#loading-cancel').click();
@@ -778,3 +790,229 @@ setTheme(document.documentElement.dataset.theme);
 restorePrefs();
 refresh();
 setInterval(() => { if (busy) refresh(); }, 900);
+
+// ---------------------------------------------------------------- sincronização automática
+let autoProjects = [];
+let folderTarget = '';
+
+const autoKinds = () => ({
+  job: $('#job').checked, component: $('#component').checked, critique: $('#critique').checked,
+  dynamicSource: $('#dynamic-source').checked, report: $('#report').checked,
+});
+
+function openAutoDialog() {
+  if (!$('#entity').value) return toast('Selecione uma entidade com acesso ao Orquestrador.');
+  if (!$('#auto-folder').value && $('#folder').value) $('#auto-folder').value = $('#folder').value;
+  autoProjects = [];
+  $('#auto-projects').innerHTML = '';
+  $('#auto-tokens').innerHTML = '';
+  $('#auto-message').textContent = '';
+  $('#auto-run').disabled = true;
+  $('#auto-run').hidden = false;
+  $('#auto-modal').hidden = false;
+  document.body.classList.add('modal-open');
+}
+
+function closeAutoDialog() {
+  $('#auto-modal').hidden = true;
+  document.body.classList.remove('modal-open');
+}
+
+function autoBody(extra = {}) {
+  return JSON.stringify({entity: $('#entity').value, folder: $('#auto-folder').value, ...extra});
+}
+
+function renderAutoProjects() {
+  $('#auto-projects').innerHTML = autoProjects.map((project, index) => `
+    <div class="auto-row">
+      <input type="checkbox" data-index="${index}" ${project.problem ? 'disabled' : 'checked'}>
+      <strong>${esc(project.system)}</strong>
+      ${project.problem
+        ? `<span class="auto-problem">${esc(project.problem)}<br><input type="text" data-folder="${index}" placeholder="Informe a pasta do projeto (repositório Git)"></span>`
+        : `<span>${esc(project.base)}</span>`}
+    </div>`).join('');
+  const hosts = [...new Set(autoProjects.filter(project => !project.problem && project.host && !project.hasToken).map(project => project.host))];
+  $('#auto-tokens').innerHTML = hosts.map(host => `
+    <div class="auto-token" data-host="${esc(host)}">
+      <input type="password" placeholder="Token pessoal do GitLab (${esc(host)})" autocomplete="off">
+      <button class="button secondary" type="button">Salvar token</button>
+      <p>Crie em <a href="https://${esc(host)}/-/user_settings/personal_access_tokens?name=Studio+Sync&scopes=api,write_repository" target="_blank" rel="noopener">${esc(host)} → Preferências → Tokens de acesso</a> com os escopos <code>api</code> e <code>write_repository</code>. Ele fica no chaveiro do sistema.</p>
+    </div>`).join('');
+  $('#auto-tokens').querySelectorAll('.auto-token').forEach(box => {
+    box.querySelector('button').onclick = () => action(async signal => {
+      const data = await request('/api/gitlabToken', {
+        method: 'POST', signal,
+        body: JSON.stringify({host: box.dataset.host, token: box.querySelector('input').value}),
+      });
+      autoProjects.forEach(project => { if (project.host === box.dataset.host) project.hasToken = true; });
+      renderAutoProjects();
+      toast(`Token salvo para ${data.user}.${data.persisted ? '' : ' (somente nesta sessão: o chaveiro não está disponível)'}`);
+    });
+  });
+  const ready = autoProjects.some(project => !project.problem);
+  $('#auto-run').hidden = false;
+  $('#auto-run').disabled = !ready || hosts.length > 0;
+}
+
+function autoFolderOverrides() {
+  const folders = {};
+  $('#auto-projects').querySelectorAll('input[data-folder]').forEach(input => {
+    if (input.value.trim()) folders[autoProjects[Number(input.dataset.folder)].system] = input.value.trim();
+  });
+  return folders;
+}
+
+$('#auto-open').onclick = openAutoDialog;
+$('#auto-close').onclick = closeAutoDialog;
+$('#auto-choose').onclick = () => {
+  folderTarget = 'auto';
+  $('#folder-modal').hidden = false;
+  browseFolder($('#auto-folder').value || $('#folder').value);
+};
+
+$('#auto-plan').onclick = () => {
+  if (!$('#auto-folder').value) return toast('Escolha a pasta raiz dos projetos.');
+  savePrefs({folder: $('#auto-folder').value});
+  return action(async signal => {
+    const data = await request('/api/autoPlan', {
+      method: 'POST', signal, body: autoBody({folders: autoFolderOverrides()}),
+    });
+    autoProjects = data.projects;
+    renderAutoProjects();
+    $('#auto-message').textContent = `${autoProjects.filter(project => !project.problem).length} de ${autoProjects.length} projeto(s) localizado(s).`;
+  });
+};
+
+$('#auto-run').onclick = async () => {
+  const branch = $('#auto-branch').value.trim();
+  if (!branch) return toast('Informe o nome da branch.');
+  const projects = [...$('#auto-projects').querySelectorAll('input[type="checkbox"]:checked')]
+    .map(input => ({system: autoProjects[Number(input.dataset.index)].system, access: autoProjects[Number(input.dataset.index)].access}));
+  if (!projects.length) return toast('Selecione ao menos um projeto.');
+  let preview = [];
+  await action(async signal => {
+    preview = (await request('/api/autoPreview', {
+      method: 'POST', signal, body: autoBody({projects, ...autoKinds()}),
+    })).projects;
+  });
+  const total = preview.reduce((sum, project) => sum + project.files.length, 0);
+  if (!preview.length) return;
+  if (!total) return toast('Nenhum arquivo para atualizar nos projetos selecionados.');
+  const chosen = await reviewFiles(preview, branch);
+  if (!chosen) return;
+  const projectsToRun = projects
+    .filter(project => chosen[project.system]?.length)
+    .map(project => ({...project, files: chosen[project.system]}));
+  await action(async signal => {
+    const data = await request('/api/autoRun', {
+      method: 'POST', signal, body: autoBody({branch, projects: projectsToRun, ...autoKinds()}),
+    });
+    $('#auto-projects').innerHTML = data.results.map(result => `
+      <div class="auto-result ${esc(result.status)}">
+        <strong>${esc(result.system)}</strong> — ${esc(result.message)}
+        ${result.mergeRequest ? `<br><a href="${esc(result.mergeRequest)}" target="_blank" rel="noopener">${esc(result.mergeRequest)}</a>` : ''}
+      </div>`).join('');
+    $('#auto-run').hidden = true;
+    $('#auto-message').textContent = `${data.results.filter(result => result.mergeRequest).length} MR(s) aberto(s).`;
+  });
+};
+
+$('#auto-modal').onclick = event => { if (event.target === $('#auto-modal')) closeAutoDialog(); };
+
+// Revisão dos arquivos de cada projeto: devolve {sistema: [caminhos marcados]} ou null se cancelar.
+function reviewFiles(preview, branch) {
+  return new Promise(resolve => {
+    const labels = {CRIAR: 'novo', ATUALIZAR: 'atualizado'};
+    const list = $('#review-list');
+    list.replaceChildren();
+    $('#review-description').textContent = `Cada projeto com arquivos marcados terá a branch ${branch} criada, commit, push e um MR próprio. `
+      + 'A lista é uma prévia sobre a pasta atual; o git pull pode alterá-la.';
+    preview.forEach(project => {
+      const box = document.createElement('div');
+      box.className = 'review-project';
+      const head = document.createElement('label');
+      const master = document.createElement('input');
+      master.type = 'checkbox';
+      master.checked = project.files.length > 0;
+      master.disabled = project.files.length === 0;
+      const title = document.createElement('span');
+      title.textContent = project.system;
+      const note = document.createElement('span');
+      note.className = 'muted';
+      note.textContent = project.error ? project.error
+        : project.files.length ? `${project.files.length} arquivo(s)${project.problems ? ` · ${project.problems} com conflito/erro (não alterados)` : ''}`
+        : 'sem alterações, sem MR';
+      head.append(master, title, note);
+      box.append(head);
+      project.files.forEach(file => {
+        const row = document.createElement('label');
+        row.className = 'review-file';
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.checked = true;
+        input.dataset.system = project.system;
+        input.dataset.path = file.path;
+        const text = document.createElement('span');
+        text.textContent = file.path;
+        const tag = document.createElement('em');
+        tag.textContent = labels[file.action] || file.action;
+        row.append(input, text, tag);
+        box.append(row);
+      });
+      master.onchange = () => {
+        box.querySelectorAll('.review-file:not([hidden]) input').forEach(input => { input.checked = master.checked; });
+        updateCount();
+      };
+      list.append(box);
+    });
+    const inputs = () => [...list.querySelectorAll('.review-file input')];
+    function updateCount() {
+      const checked = inputs().filter(input => input.checked).length;
+      $('#review-count').textContent = `${checked} de ${inputs().length} arquivo(s) marcado(s)`;
+      $('#review-accept').disabled = checked === 0;
+      list.querySelectorAll('.review-project').forEach(box => {
+        const files = [...box.querySelectorAll('.review-file input')];
+        const master = box.querySelector('label input');
+        if (!files.length) return;
+        const on = files.filter(input => input.checked).length;
+        master.checked = on === files.length;
+        master.indeterminate = on > 0 && on < files.length;
+      });
+    }
+    list.onchange = event => { if (event.target.closest('.review-file')) updateCount(); };
+    $('#review-search').value = '';
+    $('#review-search').oninput = () => {
+      const query = $('#review-search').value.trim().toLocaleLowerCase('pt-BR');
+      list.querySelectorAll('.review-file').forEach(row => {
+        row.hidden = Boolean(query) && !row.textContent.toLocaleLowerCase('pt-BR').includes(query);
+      });
+    };
+    const setAll = value => () => {
+      list.querySelectorAll('.review-file:not([hidden]) input').forEach(input => { input.checked = value; });
+      updateCount();
+    };
+    $('#review-all').onclick = setAll(true);
+    $('#review-none').onclick = setAll(false);
+    const modal = $('#review-modal');
+    const finish = result => {
+      modal.hidden = true;
+      document.removeEventListener('keydown', onKey, true);
+      resolve(result);
+    };
+    const onKey = event => {
+      if (event.key === 'Escape') { event.stopPropagation(); finish(null); }
+    };
+    $('#review-accept').onclick = () => {
+      const chosen = {};
+      inputs().filter(input => input.checked).forEach(input => {
+        (chosen[input.dataset.system] ||= []).push(input.dataset.path);
+      });
+      finish(chosen);
+    };
+    $('#review-cancel').onclick = () => finish(null);
+    $('#review-close').onclick = () => finish(null);
+    document.addEventListener('keydown', onKey, true);
+    updateCount();
+    modal.hidden = false;
+  });
+}
