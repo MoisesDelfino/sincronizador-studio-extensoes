@@ -19,7 +19,7 @@ from .backup import BackupStore
 from . import local_guard, preferences
 from .instance import clear_running_instance, register_running_instance, running_instance_url
 from .models import AccessOption, ArtifactKind, ChangeKind, SyncChange
-from . import autosync
+from . import autosync, history
 from .credentials import TokenStore
 from .gitflow import GitLab, GitLabError, commit_message
 from .projects import plan_project
@@ -214,6 +214,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/api/state":
             self.send_json(STATE.public())
+            return
+        if self.path == "/api/history":
+            self.send_json({"items": history.load()})
             return
         if self.path == "/api/preferences":
             self.send_json(STATE.preferences)
@@ -623,6 +626,13 @@ class Handler(BaseHTTPRequestHandler):
                 STATE.api, access, plan, branch, kinds, token,
                 progress=lambda text: STATE.update(text, True), cancelled=STATE.cancelled, only=only,
             ))
+        history.add([
+            {
+                "system": r.system, "branch": branch, "mergeRequest": r.merge_request,
+                "files": r.written, "message": r.message,
+            }
+            for r in results if r.merge_request
+        ])
         done = sum(result.status == autosync.DONE for result in results)
         STATE.update(f"Concluído: {done} MR(s) aberto(s) em {len(results)} projeto(s).", False)
         self.send_json({"results": [
