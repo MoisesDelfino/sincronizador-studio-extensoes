@@ -53,7 +53,7 @@
         <div class="field"><label id="entity-label" for="entity-trigger">Entidade</label><div class="entity-select"><button class="entity-select-trigger" id="entity-trigger" type="button" aria-labelledby="entity-label entity-trigger-label" aria-haspopup="listbox" aria-expanded="false" disabled><span class="entity-trigger-label" id="entity-trigger-label">Autentique-se primeiro</span><span class="entity-access-tag" id="entity-trigger-tag" hidden>Orquestrador</span><span class="entity-chevron" aria-hidden="true">⌄</span></button><div class="entity-menu" id="entity-menu" role="listbox" aria-labelledby="entity-label" hidden></div><select id="entity" hidden disabled aria-hidden="true" tabindex="-1"><option>Autentique-se primeiro</option></select></div></div>
         <div class="field"><label for="access">Sistema</label><select id="access" disabled><option>Selecione uma entidade</option></select></div>
       </div>
-      <div class="wizard-actions"><button class="button secondary wizard-back" data-target="1">← Voltar</button><button class="button secondary" id="auto-open" type="button" title="Atualiza todos os projetos, cria a branch, o commit e o MR" disabled>⚡ Sincronização automática com Git</button><button class="button primary" id="context-next" disabled>Continuar <span>→</span></button></div>
+      <div class="wizard-actions"><button class="button secondary wizard-back" data-target="1">← Voltar</button><button class="button secondary" id="history-open" type="button" title="MRs abertos recentemente">🕘 Histórico de MRs</button><button class="button secondary" id="auto-open" type="button" title="Atualiza todos os projetos, cria a branch, o commit e o MR" disabled>⚡ Sincronização automática com Git</button><button class="button primary" id="context-next" disabled>Continuar <span>→</span></button></div>
     </section>
 
     <section class="wizard-panel" data-panel="3" hidden>
@@ -194,6 +194,17 @@
           <button class="button primary" id="filters-save" type="button">Salvar filtros</button>
         </div>
       </div>
+    </section>
+  </div>
+
+  <div class="modal-backdrop" id="history-modal" hidden>
+    <section class="folder-dialog review-dialog" role="dialog" aria-modal="true" aria-labelledby="history-title">
+      <div class="folder-dialog-head">
+        <div><span class="eyebrow">HISTÓRICO</span><h2 id="history-title">MRs abertos recentemente</h2></div>
+        <button class="quiet" id="history-close" aria-label="Fechar">Fechar</button>
+      </div>
+      <div class="review-tools"><input id="history-search" type="search" placeholder="Filtrar por sistema, branch ou link"><span class="selection-count" id="history-count"></span></div>
+      <div class="review-list" id="history-list"></div>
     </section>
   </div>
 

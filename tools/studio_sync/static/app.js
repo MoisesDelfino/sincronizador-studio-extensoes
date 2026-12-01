@@ -1088,3 +1088,61 @@ function reviewFiles(preview, branch) {
     modal.hidden = false;
   });
 }
+
+// ---------------------------------------------------------------- histórico de MRs
+let historyItems = [];
+
+function renderHistory() {
+  const query = $('#history-search').value.trim().toLocaleLowerCase('pt-BR');
+  const shown = historyItems.filter(item => !query
+    || [item.system, item.branch, item.mergeRequest].some(value => String(value || '').toLocaleLowerCase('pt-BR').includes(query)));
+  $('#history-count').textContent = `${shown.length} de ${historyItems.length} MR(s)`;
+  const list = $('#history-list');
+  list.replaceChildren();
+  if (!shown.length) {
+    const empty = document.createElement('p');
+    empty.className = 'muted';
+    empty.textContent = historyItems.length ? 'Nenhum MR encontrado.' : 'Nenhum MR aberto por esta ferramenta ainda.';
+    list.append(empty);
+    return;
+  }
+  shown.forEach(item => {
+    const row = document.createElement('div');
+    row.className = 'history-row';
+    const when = document.createElement('span');
+    when.className = 'muted';
+    when.textContent = new Date(item.date).toLocaleString('pt-BR', {dateStyle: 'short', timeStyle: 'short'});
+    const title = document.createElement('strong');
+    title.textContent = item.system;
+    const branch = document.createElement('code');
+    branch.textContent = item.branch;
+    const files = document.createElement('span');
+    files.className = 'muted';
+    files.textContent = `${item.files ?? 0} arquivo(s)`;
+    const link = document.createElement('a');
+    link.href = item.mergeRequest;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = item.mergeRequest;
+    row.append(when, title, branch, files, link);
+    list.append(row);
+  });
+}
+
+$('#history-open').onclick = () => action(async () => {
+  historyItems = (await request('/api/history')).items;
+  $('#history-search').value = '';
+  renderHistory();
+  $('#history-modal').hidden = false;
+  document.body.classList.add('modal-open');
+});
+$('#history-search').oninput = renderHistory;
+function closeHistory() {
+  $('#history-modal').hidden = true;
+  if ($('#auto-modal').hidden) document.body.classList.remove('modal-open');
+}
+$('#history-close').onclick = closeHistory;
+$('#history-modal').onclick = event => { if (event.target === $('#history-modal')) closeHistory(); };
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !$('#history-modal').hidden && $('#loading').hidden) closeHistory();
+});
