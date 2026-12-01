@@ -838,7 +838,13 @@ function renderAutoProjects() {
       <button class="button secondary" type="button">Salvar token</button>
       <p>Crie em <a href="https://${esc(host)}/-/user_settings/personal_access_tokens?name=Studio+Sync&scopes=api,write_repository" target="_blank" rel="noopener">${esc(host)} → Preferências → Tokens de acesso</a> com os escopos <code>api</code> e <code>write_repository</code>. Ele fica no chaveiro do sistema.</p>
     </div>`).join('');
-  $('#auto-tokens').querySelectorAll('.auto-token').forEach(box => {
+  const savedHosts = [...new Set(autoProjects.filter(project => !project.problem && project.host && project.hasToken).map(project => project.host))];
+  $('#auto-tokens').innerHTML += savedHosts.map(host => `
+    <div class="auto-token saved" data-host="${esc(host)}">
+      <span>Token do GitLab salvo para <strong>${esc(host)}</strong>.</span>
+      <button class="quiet" type="button">Remover token</button>
+    </div>`).join('');
+  $('#auto-tokens').querySelectorAll('.auto-token:not(.saved)').forEach(box => {
     box.querySelector('button').onclick = () => action(async signal => {
       const data = await request('/api/gitlabToken', {
         method: 'POST', signal,
@@ -847,6 +853,14 @@ function renderAutoProjects() {
       autoProjects.forEach(project => { if (project.host === box.dataset.host) project.hasToken = true; });
       renderAutoProjects();
       toast(`Token salvo para ${data.user}.${data.persisted ? '' : ' (somente nesta sessão: o chaveiro não está disponível)'}`);
+    });
+  });
+  $('#auto-tokens').querySelectorAll('.auto-token.saved').forEach(box => {
+    box.querySelector('button').onclick = () => action(async signal => {
+      await request('/api/gitlabTokenRemove', {method: 'POST', signal, body: JSON.stringify({host: box.dataset.host})});
+      autoProjects.forEach(project => { if (project.host === box.dataset.host) project.hasToken = false; });
+      renderAutoProjects();
+      toast('Token removido. Revogue-o também no GitLab se quiser invalidá-lo.');
     });
   });
   const ready = autoProjects.some(project => !project.problem);
@@ -919,7 +933,7 @@ $('#auto-run').onclick = async () => {
 
 $('#auto-modal').onclick = event => { if (event.target === $('#auto-modal')) closeAutoDialog(); };
 
-// Revisão dos arquivos de cada projeto: devolve {sistema: [caminhos marcados]} ou null se cancelar.
+// Revisão dos arquivos de cada projeto, em árvore: devolve {sistema: [caminhos marcados]} ou null se cancelar.
 function reviewFiles(preview, branch) {
   return new Promise(resolve => {
     const labels = {CRIAR: 'novo', ATUALIZAR: 'atualizado'};
@@ -927,69 +941,127 @@ function reviewFiles(preview, branch) {
     list.replaceChildren();
     $('#review-description').textContent = `Cada projeto com arquivos marcados terá a branch ${branch} criada, commit, push e um MR próprio. `
       + 'A lista é uma prévia sobre a pasta atual; o git pull pode alterá-la.';
-    preview.forEach(project => {
-      const box = document.createElement('div');
-      box.className = 'review-project';
-      const head = document.createElement('label');
-      const master = document.createElement('input');
-      master.type = 'checkbox';
-      master.checked = project.files.length > 0;
-      master.disabled = project.files.length === 0;
-      const title = document.createElement('span');
-      title.textContent = project.system;
-      const note = document.createElement('span');
-      note.className = 'muted';
-      note.textContent = project.error ? project.error
-        : project.files.length ? `${project.files.length} arquivo(s)${project.problems ? ` · ${project.problems} com conflito/erro (não alterados)` : ''}`
-        : 'sem alterações, sem MR';
-      head.append(master, title, note);
-      box.append(head);
-      project.files.forEach(file => {
-        const row = document.createElement('label');
-        row.className = 'review-file';
-        const input = document.createElement('input');
-        input.type = 'checkbox';
-        input.checked = true;
-        input.dataset.system = project.system;
-        input.dataset.path = file.path;
-        const text = document.createElement('span');
-        text.textContent = file.path;
-        const tag = document.createElement('em');
-        tag.textContent = labels[file.action] || file.action;
-        row.append(input, text, tag);
-        box.append(row);
-      });
-      master.onchange = () => {
-        box.querySelectorAll('.review-file:not([hidden]) input').forEach(input => { input.checked = master.checked; });
-        updateCount();
+    const make = (tag, className, text) => {
+      const element = document.createElement(tag);
+      if (className) element.className = className;
+      if (text !== undefined) element.textContent = text;
+      return element;
+    };
+    // Grupo recolhível com caixa de seleção que marca todos os arquivos abaixo dele.
+    function group(name, note, level, open) {
+      const box = make('div', `tree-group level-${Math.min(level, 6)}`);
+      const head = make('div', 'tree-head');
+      const arrow = make('button', 'tree-arrow', open ? '▾' : '▸');
+      arrow.type = 'button';
+      arrow.setAttribute('aria-expanded', String(open));
+      const check = make('input');
+      check.type = 'checkbox';
+      const label = make('label', 'tree-label');
+      label.append(check, make('strong', '', name));
+      const count = make('span', 'muted', note);
+      head.append(arrow, label, count);
+      const body = make('div', 'tree-body');
+      body.hidden = !open;
+      arrow.onclick = () => {
+        body.hidden = !body.hidden;
+        arrow.textContent = body.hidden ? '▸' : '▾';
+        arrow.setAttribute('aria-expanded', String(!body.hidden));
       };
-      list.append(box);
+      check.onchange = () => {
+        body.querySelectorAll('.tree-leaf:not([hidden]) input').forEach(input => { input.checked = check.checked; });
+        refresh();
+      };
+      box.append(head, body);
+      return {box, body, check, count};
+    }
+    function addFiles(parent, files, prefix, level, system) {
+      const folders = new Map();
+      files.forEach(file => {
+        const parts = file.path.split('/');
+        const depth = prefix.length;
+        if (parts.length - 1 > depth) {
+          const folder = parts[depth];
+          if (!folders.has(folder)) folders.set(folder, []);
+          folders.get(folder).push(file);
+        }
+      });
+      [...folders.entries()].sort(([a], [b]) => a.localeCompare(b, 'pt-BR')).forEach(([folder, items]) => {
+        const child = group(folder, `${items.length}`, level, false);
+        child.box.dataset.folder = '1';
+        addFiles(child.body, items, [...prefix, folder], level + 1, system);
+        parent.append(child.box);
+      });
+      files.filter(file => file.path.split('/').length - 1 === prefix.length)
+        .sort((a, b) => a.path.localeCompare(b.path, 'pt-BR'))
+        .forEach(file => {
+          const row = make('label', `tree-leaf level-${Math.min(level, 6)}`);
+          row.title = file.path;
+          const input = make('input');
+          input.type = 'checkbox';
+          input.checked = true;
+          input.dataset.system = system;
+          input.dataset.path = file.path;
+          row.append(input, make('span', '', file.path.split('/').pop()), make('em', '', labels[file.action] || file.action));
+          parent.append(row);
+        });
+    }
+    const idle = [];
+    preview.forEach(project => {
+      if (!project.files.length) { idle.push(project); return; }
+      const top = group(project.system,
+        `${project.files.length} arquivo(s)${project.problems ? ` · ${project.problems} com conflito/erro (não alterados)` : ''}`, 0, true);
+      top.box.classList.add('tree-project');
+      addFiles(top.body, project.files, [], 1, project.system);
+      list.append(top.box);
     });
-    const inputs = () => [...list.querySelectorAll('.review-file input')];
-    function updateCount() {
-      const checked = inputs().filter(input => input.checked).length;
-      $('#review-count').textContent = `${checked} de ${inputs().length} arquivo(s) marcado(s)`;
+    if (idle.length) {
+      const box = make('div', 'tree-idle');
+      box.append(make('strong', '', 'Sem alterações (não geram branch nem MR)'));
+      idle.forEach(project => box.append(make('div', 'muted', project.error ? `${project.system} — ${project.error}` : project.system)));
+      list.append(box);
+    }
+    const leaves = () => [...list.querySelectorAll('.tree-leaf input')];
+    function refresh() {
+      const all = leaves();
+      const checked = all.filter(input => input.checked).length;
+      $('#review-count').textContent = `${checked} de ${all.length} arquivo(s) marcado(s)`;
       $('#review-accept').disabled = checked === 0;
-      list.querySelectorAll('.review-project').forEach(box => {
-        const files = [...box.querySelectorAll('.review-file input')];
-        const master = box.querySelector('label input');
-        if (!files.length) return;
+      // De baixo para cima: cada grupo reflete os arquivos dentro dele.
+      [...list.querySelectorAll('.tree-group')].reverse().forEach(box => {
+        const files = [...box.querySelectorAll('.tree-leaf input')];
+        const check = box.querySelector(':scope > .tree-head input');
         const on = files.filter(input => input.checked).length;
-        master.checked = on === files.length;
-        master.indeterminate = on > 0 && on < files.length;
+        check.checked = files.length > 0 && on === files.length;
+        check.indeterminate = on > 0 && on < files.length;
+        box.querySelector(':scope > .tree-head .muted').textContent = box.classList.contains('tree-project')
+          ? box.querySelector(':scope > .tree-head .muted').textContent
+          : `${on}/${files.length}`;
       });
     }
-    list.onchange = event => { if (event.target.closest('.review-file')) updateCount(); };
+    list.onchange = event => { if (event.target.closest('.tree-leaf')) refresh(); };
+    const expandAll = open => list.querySelectorAll('.tree-group').forEach(box => {
+      box.querySelector(':scope > .tree-body').hidden = !open;
+      const arrow = box.querySelector(':scope > .tree-head .tree-arrow');
+      arrow.textContent = open ? '▾' : '▸';
+      arrow.setAttribute('aria-expanded', String(open));
+    });
+    $('#review-expand').onclick = () => expandAll(true);
+    $('#review-collapse').onclick = () => expandAll(false);
     $('#review-search').value = '';
     $('#review-search').oninput = () => {
       const query = $('#review-search').value.trim().toLocaleLowerCase('pt-BR');
-      list.querySelectorAll('.review-file').forEach(row => {
-        row.hidden = Boolean(query) && !row.textContent.toLocaleLowerCase('pt-BR').includes(query);
+      list.querySelectorAll('.tree-leaf').forEach(row => {
+        row.hidden = Boolean(query) && !row.title.toLocaleLowerCase('pt-BR').includes(query);
       });
+      list.querySelectorAll('.tree-group').forEach(box => {
+        const visible = box.querySelectorAll('.tree-leaf:not([hidden])').length > 0;
+        box.hidden = Boolean(query) && !visible;
+      });
+      if (query) expandAll(true);
     };
     const setAll = value => () => {
-      list.querySelectorAll('.review-file:not([hidden]) input').forEach(input => { input.checked = value; });
-      updateCount();
+      list.querySelectorAll('.tree-leaf:not([hidden]) input').forEach(input => { input.checked = value; });
+      refresh();
     };
     $('#review-all').onclick = setAll(true);
     $('#review-none').onclick = setAll(false);
@@ -1004,7 +1076,7 @@ function reviewFiles(preview, branch) {
     };
     $('#review-accept').onclick = () => {
       const chosen = {};
-      inputs().filter(input => input.checked).forEach(input => {
+      leaves().filter(input => input.checked).forEach(input => {
         (chosen[input.dataset.system] ||= []).push(input.dataset.path);
       });
       finish(chosen);
@@ -1012,7 +1084,7 @@ function reviewFiles(preview, branch) {
     $('#review-cancel').onclick = () => finish(null);
     $('#review-close').onclick = () => finish(null);
     document.addEventListener('keydown', onKey, true);
-    updateCount();
+    refresh();
     modal.hidden = false;
   });
 }
