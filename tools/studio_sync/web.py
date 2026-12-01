@@ -275,6 +275,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.auto_preview()
             elif self.path == "/api/autoRun":
                 self.auto_run()
+            elif self.path == "/api/gitlabTokenRemove":
+                self.remove_gitlab_token()
             elif self.path == "/api/gitlabToken":
                 self.save_gitlab_token()
             elif self.path == "/api/systems":
@@ -535,6 +537,13 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError(str(exc)) from exc
         persisted = STATE.tokens.save(host, token)
         self.send_json({"user": str(user.get("name") or user.get("username") or ""), "persisted": persisted})
+
+    def remove_gitlab_token(self) -> None:
+        host = str(self.read_json().get("host") or "").strip().lower()
+        if not host:
+            raise ValueError("Informe o servidor do GitLab.")
+        STATE.tokens.delete(host)
+        self.send_json({"removed": True})
 
     def auto_preview(self) -> None:
         """Arquivos que cada projeto receberia, sem gravar nada nem mexer no Git."""
