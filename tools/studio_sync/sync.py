@@ -635,6 +635,15 @@ class Synchronizer:
             else ChangeKind.UPDATE if moves or writes
             else ChangeKind.UNCHANGED
         )
+        if status is ChangeKind.UPDATE and writes:
+            # Diz o que muda na pasta: código, parâmetros, metadados e/ou histórico.
+            labels = {
+                source_name: "código", PARAMETERS_FILENAME: "parâmetros",
+                METADATA_FILENAME: "metadados", HISTORY_FILENAME: "histórico",
+            }
+            parts = [labels[path.name] for path, _text in writes if path.name in labels]
+            joined = parts[0] if len(parts) == 1 else f"{', '.join(parts[:-1])} e {parts[-1]}"
+            notes.append(f"Será atualizado: {joined}.")
         return SyncChange(
             status, artifact, folder, " ".join(notes),
             directory_changes=directory_changes, moves=tuple(moves), writes=tuple(writes),
