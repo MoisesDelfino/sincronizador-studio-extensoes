@@ -129,16 +129,15 @@
         <div><span class="eyebrow">SINCRONIZAÇÃO AUTOMÁTICA</span><h2 id="auto-title">Atualizar projetos, abrir branch e MR</h2></div>
         <button class="quiet" id="auto-close" aria-label="Fechar">Fechar</button>
       </div>
-      <p class="filters-description">Para cada sistema da entidade selecionada: atualiza a branch principal (main/master), baixa os artefatos do Studio, cria a branch, commita, faz o push e abre o MR atribuído a você.</p>
+      <p class="filters-description">Primeiro verifique o que há para sincronizar; depois, na revisão, informe o nome da branch. Para cada projeto marcado: atualiza a branch principal (main/master), baixa os artefatos do Studio, cria a branch, commita, faz o push e abre o MR atribuído a você.</p>
       <div class="field"><label for="auto-folder">Pasta raiz dos projetos</label><div class="folder"><input id="auto-folder" placeholder="Nenhuma pasta selecionada" readonly><button id="auto-choose" type="button">Escolher pasta</button></div></div>
-      <div class="field"><label for="auto-branch">Nome da branch (com a chave do chamado)</label><input id="auto-branch" placeholder="feature/COM-1234-atualiza-artefatos" autocomplete="off"></div>
       <div class="auto-actions"><button class="button secondary" id="auto-plan" type="button">Buscar projetos</button></div>
       <div id="auto-tokens"></div>
       <div id="auto-projects" class="auto-projects"></div>
       <p class="filters-summary" id="auto-message" aria-live="polite"></p>
       <div class="folder-dialog-actions">
         <span></span>
-        <div class="filters-actions"><button class="button primary" id="auto-run" type="button" disabled>Sincronizar e abrir MR →</button></div>
+        <div class="filters-actions"><button class="button primary" id="auto-run" type="button" disabled>Verificar alterações →</button></div>
       </div>
     </section>
   </div>
@@ -224,6 +223,7 @@
         <span class="selection-count" id="review-count"></span>
       </div>
       <div class="review-list" id="review-list"></div>
+      <div class="field review-branch"><label for="review-branch">Nome da branch (com a chave do chamado, por exemplo COM-1234)</label><input id="review-branch" placeholder="feature/COM-1234-atualiza-artefatos" autocomplete="off"><small id="review-branch-hint"></small></div>
       <div class="folder-dialog-actions">
         <span></span>
         <div class="filters-actions">

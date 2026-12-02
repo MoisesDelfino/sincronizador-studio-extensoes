@@ -558,3 +558,6 @@ html[data-theme="light"] .review-list { border-color: #d5dbe6; }
 .history-row code { word-break: break-all; }
 html[data-theme="light"] .history-row { border-color: #d5dbe6; }
 @media (max-width: 700px) { .history-row { grid-template-columns: 1fr 1fr; } .history-row a { grid-column: 1 / -1; } }
+.review-branch { margin: 10px 0 4px; }
+.review-branch input { width: 100%; box-sizing: border-box; }
+.review-branch small { display: block; margin-top: 4px; opacity: .8; }
