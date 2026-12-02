@@ -898,8 +898,6 @@ $('#auto-plan').onclick = () => {
 };
 
 $('#auto-run').onclick = async () => {
-  const branch = $('#auto-branch').value.trim();
-  if (!branch) return toast('Informe o nome da branch.');
   const projects = [...$('#auto-projects').querySelectorAll('input[type="checkbox"]:checked')]
     .map(input => ({system: autoProjects[Number(input.dataset.index)].system, access: autoProjects[Number(input.dataset.index)].access}));
   if (!projects.length) return toast('Selecione ao menos um projeto.');
@@ -912,8 +910,9 @@ $('#auto-run').onclick = async () => {
   const total = preview.reduce((sum, project) => sum + project.files.length, 0);
   if (!preview.length) return;
   if (!total) return toast('Nenhum arquivo para atualizar nos projetos selecionados.');
-  const chosen = await reviewFiles(preview, branch);
-  if (!chosen) return;
+  const review = await reviewFiles(preview);
+  if (!review) return;
+  const {files: chosen, branch} = review;
   const projectsToRun = projects
     .filter(project => chosen[project.system]?.length)
     .map(project => ({...project, files: chosen[project.system]}));
@@ -934,12 +933,12 @@ $('#auto-run').onclick = async () => {
 $('#auto-modal').onclick = event => { if (event.target === $('#auto-modal')) closeAutoDialog(); };
 
 // Revisão dos arquivos de cada projeto, em árvore: devolve {sistema: [caminhos marcados]} ou null se cancelar.
-function reviewFiles(preview, branch) {
+function reviewFiles(preview) {
   return new Promise(resolve => {
     const labels = {CRIAR: 'novo', ATUALIZAR: 'atualizado'};
     const list = $('#review-list');
     list.replaceChildren();
-    $('#review-description').textContent = `Cada projeto com arquivos marcados terá a branch ${branch} criada, commit, push e um MR próprio. `
+    $('#review-description').textContent = 'Cada projeto com arquivos marcados terá a branch criada, commit, push e um MR próprio. '
       + 'A lista é uma prévia sobre a pasta atual; o git pull pode alterá-la.';
     const make = (tag, className, text) => {
       const element = document.createElement(tag);
@@ -1021,11 +1020,21 @@ function reviewFiles(preview, branch) {
       list.append(box);
     }
     const leaves = () => [...list.querySelectorAll('.tree-leaf input')];
+    const TICKET = /[A-Za-z][A-Za-z0-9]*-\d+/;
+    function validateBranch(checked = leaves().filter(input => input.checked).length) {
+      const branch = $('#review-branch').value.trim();
+      const valid = TICKET.test(branch);
+      $('#review-branch-hint').textContent = !branch ? 'Informe o nome da branch para sincronizar.'
+        : valid ? `Commit: #:${branch.match(TICKET)[0].toUpperCase()}: Atualiza artefatos no git`
+        : 'O nome precisa conter a chave do chamado (por exemplo COM-1234).';
+      $('#review-accept').disabled = checked === 0 || !valid;
+    }
+    $('#review-branch').oninput = () => validateBranch();
     function refresh() {
       const all = leaves();
       const checked = all.filter(input => input.checked).length;
       $('#review-count').textContent = `${checked} de ${all.length} arquivo(s) marcado(s)`;
-      $('#review-accept').disabled = checked === 0;
+      validateBranch(checked);
       // De baixo para cima: cada grupo reflete os arquivos dentro dele.
       [...list.querySelectorAll('.tree-group')].reverse().forEach(box => {
         const files = [...box.querySelectorAll('.tree-leaf input')];
@@ -1079,13 +1088,14 @@ function reviewFiles(preview, branch) {
       leaves().filter(input => input.checked).forEach(input => {
         (chosen[input.dataset.system] ||= []).push(input.dataset.path);
       });
-      finish(chosen);
+      finish({files: chosen, branch: $('#review-branch').value.trim()});
     };
     $('#review-cancel').onclick = () => finish(null);
     $('#review-close').onclick = () => finish(null);
     document.addEventListener('keydown', onKey, true);
     refresh();
     modal.hidden = false;
+    $('#review-branch').focus();
   });
 }
 
